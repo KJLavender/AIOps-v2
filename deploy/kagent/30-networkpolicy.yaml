@@ -1,0 +1,48 @@
+# Network isolation for the MCP server on the kind cluster.
+#
+#   in:  only from kagent (controller tool discovery + agent runtimes)
+#   out: DNS, the Kubernetes API, and the pod network (pre-check a new probe
+#        path). No internet, no LLM.
+#
+# kind defaults: pods 10.244.0.0/16, services 10.96.0.0/12, nodes on the
+# Docker network 172.18.0.0/16. Check with `docker network inspect kind`.
+# Which namespace kagent's agent runtimes run in (kagent or ate-system) is not
+# documented; both are allowed until we see it on the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels:
+      app: aiops-mcp
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kagent}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: ate-system}
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock: {cidr: 10.96.0.1/32}       # kubernetes Service VIP
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - ipBlock: {cidr: 172.18.0.0/16}      # apiserver on the control-plane node
+      ports:
+        - {protocol: TCP, port: 6443}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: aiops-demo}

@@ -1,0 +1,86 @@
+# The MCP server: inspect_workload, check_fix, apply_fix at
+# http://aiops-mcp.aiops-system.svc.cluster.local:8000/mcp
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+  labels:
+    app: aiops-mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # one instance: it serializes fixes in memory
+  selector:
+    matchLabels:
+      app: aiops-mcp
+  template:
+    metadata:
+      labels:
+        app: aiops-mcp
+    spec:
+      serviceAccountName: aiops-mcp
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: aiops-mcp:local
+          imagePullPolicy: Never   # loaded with `kind load docker-image`
+          env:
+            - name: AIOPS_ALL_NAMESPACES
+              value: "false"
+            - name: AIOPS_NAMESPACES
+              value: "aiops-demo"
+            - name: AIOPS_SYSTEM_NAMESPACE
+              value: "aiops-system"
+            # apply_fix waits for the rollout, then for Ready, then the stability
+            # window: up to 2 x 120 + 30 s. The RemoteMCPServer timeout must be longer.
+            - name: AIOPS_VALIDATION_TIMEOUT
+              value: "120"
+            - name: AIOPS_STABILITY
+              value: "30"
+            - name: AIOPS_VALIDATION_POLL
+              value: "5"
+            - name: AIOPS_NOT_READY_GRACE
+              value: "60"
+          ports:
+            - name: mcp
+              containerPort: 8000
+          readinessProbe:
+            tcpSocket: {port: mcp}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: mcp}
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+spec:
+  selector:
+    app: aiops-mcp
+  ports:
+    - name: mcp
+      port: 8000
+      targetPort: mcp

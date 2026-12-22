@@ -1,0 +1,11 @@
+# kagent experiment: a throwaway kind cluster, not the home lab. See up.sh.
+# aiops-system holds the MCP server; aiops-demo holds the broken apps it may fix.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiops-system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiops-demo

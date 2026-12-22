@@ -1,0 +1,25 @@
+FROM python:3.12-slim
+
+# The MCP server for the kagent experiment (agents/mcp_server.py). Same code as
+# the four agents plus the `mcp` package; kubectl runs with the server's own
+# ServiceAccount (deploy/kagent/10-mcp-rbac.yaml).
+ARG KUBECTL_VERSION=v1.37.0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && chmod +x /usr/local/bin/kubectl \
+    && apt-get purge -y curl && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements-mcp.txt .
+RUN pip install --no-cache-dir -r requirements-mcp.txt
+COPY aiops/ ./aiops/
+COPY agents/ ./agents/
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp
+USER 1000
+EXPOSE 8000
+ENTRYPOINT ["python", "-m", "agents.mcp_server"]

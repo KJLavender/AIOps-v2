@@ -1,0 +1,40 @@
+# The MCP server's only permissions: read pods, logs and events, and get/patch
+# Deployments, in aiops-demo only. That is monitor + repair + validate from
+# deploy/10-rbac.yaml in one ServiceAccount - acceptable here because this pod
+# runs no LLM and reads no web pages; the LLM lives in kagent and holds nothing.
+# No Secrets, no deletes, nothing cluster-wide.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-mcp
+  namespace: aiops-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "patch"]   # patch: the fix itself and `rollout undo`
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]            # owner lookup, rollout status / undo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-mcp
+  namespace: aiops-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-mcp
+subjects:
+  - kind: ServiceAccount
+    name: aiops-mcp
+    namespace: aiops-system
