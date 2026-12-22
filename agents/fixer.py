@@ -39,12 +39,18 @@ _ACTION_RE = re.compile(r"^[a-z_]{1,40}$")
 # project and the agent platform calling us.
 _PROTECTED = frozenset({"kube-system", "kube-public", "kube-node-lease", "kagent", "ate-system", "monitoring"})
 
-PARAMS_HELP = {
-    "set_readiness_probe_path": {"path": "/ready"},
-    "rollout_restart": {},
-    "lower_requests": {"cpu": "100m", "memory": "128Mi"},
-    "set_memory_limit": {"memory": "512Mi"},
-}
+
+def params_help(config: Config) -> dict[str, dict[str, str]]:
+    """What each action's params mean. Descriptions, not sample values: a model
+    copies a sample verbatim (it sent "/ready" to an app that only serves "/")."""
+    return {
+        "set_readiness_probe_path": {"path": "a URL path the app already answers with 2xx; "
+                                             "look for it in the logs, it is not the failing path"},
+        "rollout_restart": {},
+        "lower_requests": {"cpu": "optional, lower than the current cpu request",
+                           "memory": "optional, lower than the current memory request"},
+        "set_memory_limit": {"memory": f"higher than the current limit, at most {config.max_memory_limit}"},
+    }
 
 
 class Refused(Exception):
@@ -85,11 +91,12 @@ class FixTools:
                     "message": "no problem detected (a pod NotReady for less than "
                                f"{self.config.not_ready_grace_seconds}s is not flagged yet)"}
         allowed = actions.allowed_for(issue.symptom, "llm")
+        help_ = params_help(self.config)
         return {
             "ok": True, "healthy": False, "pod": pod, "symptom": issue.symptom.value,
             "message": redact(issue.message), "deployment": target.deployment_name,
             "container": issue.container,
-            "allowedActions": {a: PARAMS_HELP[a] for a in allowed},
+            "allowedActions": {a: help_[a] for a in allowed},
             "evidence": collect(self.kube, issue, target.deployment_name, target.deployment, self.config),
         }
 

@@ -35,8 +35,10 @@ _EVIDENCE: dict[str, re.Pattern] = {
 # the latest probe failure counts, so "connection refused" while the container
 # was still starting doesn't veto anything.
 _CONTRADICTS: dict[str, re.Pattern] = {
-    # Nothing listens on the probed port: a spec problem a restart won't fix.
-    "rollout_restart": re.compile(r"connection refused", re.IGNORECASE),
+    # A restart only helps an app that is stuck. "connection refused": nothing
+    # listens on the probed port. "statuscode: 4xx": the app is up and answering,
+    # just not on that path. Both are spec problems a restart won't fix.
+    "rollout_restart": re.compile(r"connection refused|statuscode: 4\d\d", re.IGNORECASE),
 }
 
 _PROMPT = """You are a strict reviewer of automated Kubernetes fixes. Grade the
@@ -90,8 +92,9 @@ class Judge:
             return f"no evidence in events/logs for {action}"
         veto = _CONTRADICTS.get(action)
         probe_failures = [line for line in (events or "").splitlines() if "probe failed" in line.lower()]
-        if veto and probe_failures and veto.search(probe_failures[-1]):
-            return f"evidence rules out {action}: latest probe failure is {veto.pattern}"
+        match = veto.search(probe_failures[-1]) if veto and probe_failures else None
+        if match:
+            return f"evidence rules out {action}: latest probe failure is '{match.group(0)}'"
         return None
 
     def review(self, issue: PodIssue, diagnosis: Diagnosis, change: str,

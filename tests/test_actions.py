@@ -140,3 +140,17 @@ def test_generalize_drops_pod_reference_and_uid():
     text = ("kubernetes CrashLoopBackOff Back-off restarting failed container app in pod "
             "case1-crashloop-778dc97f77-w4kmf_aiops-demo(6d1dc46d-783c-499b-a47c-82d49ab111da)")
     assert generalize(text) == "kubernetes CrashLoopBackOff Back-off restarting failed container app"
+
+
+def test_restart_vetoed_when_app_answers_4xx_on_latest_probe():
+    from aiops.judge import Judge
+    from aiops.models import PodIssue
+
+    judge = Judge(Config(ollama_endpoint="http://unused"))
+    issue = PodIssue("ns", "p", "app", Symptom.NOT_READY, "not Ready")
+    four_oh_four = "Readiness probe failed: HTTP probe failed with statuscode: 404"
+    assert "statuscode: 404" in judge.evidence_problem(issue, "rollout_restart", four_oh_four, "")
+    assert judge.evidence_problem(issue, "set_readiness_probe_path", four_oh_four, "") is None
+    # Only the latest failure counts: a 404 while starting, then timeouts, allows a restart.
+    later = four_oh_four + "\nReadiness probe failed: context deadline exceeded"
+    assert judge.evidence_problem(issue, "rollout_restart", later, "") is None

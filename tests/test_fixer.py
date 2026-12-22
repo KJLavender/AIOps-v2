@@ -209,3 +209,26 @@ def test_patch_failure_reported(config):
     kube.patch = lambda *a, **kw: (1, "", "forbidden")
     out = tools(config, kube).apply_fix("demo", "web-abc", "set_readiness_probe_path", {"path": "/"})
     assert out["result"] == "patch_failed" and "forbidden" in out["reason"]
+
+
+# --- lessons from the kagent run -----------------------------------------------
+def test_restart_refused_when_latest_probe_failure_is_4xx(config):
+    kube = FakeKube(events=PROBE_REFUSED + "\n" + PROBE_404)   # startup refusal, then 404s
+    out = tools(config, kube).check_fix("demo", "web-abc", "rollout_restart")
+    assert not out["ok"] and "statuscode: 404" in out["reason"]
+
+
+def test_restart_allowed_for_exec_probe_then_rolled_back(config):
+    # case-exec-probe: a restart is a fair try, validation decides, rollback undoes it.
+    kube = FakeKube(events="Warning  Unhealthy  pod/web-abc  Readiness probe failed: cat: can't open '/tmp/ready'")
+    kube.dep["spec"]["template"]["spec"]["containers"][0]["readinessProbe"] = {"exec": {"command": ["cat", "/tmp/ready"]}}
+    t = tools(config, kube, FakeValidator(success=False))
+    assert not t.check_fix("demo", "web-abc", "set_readiness_probe_path", {"path": "/"})["ok"]  # no HTTP probe
+    out = t.apply_fix("demo", "web-abc", "rollout_restart")
+    assert out["result"] == "rolled_back" and kube.undone == ["web"]
+
+
+def test_params_help_has_no_sample_values_to_copy(config):
+    out = tools(config).inspect_workload("demo", "web-abc")
+    path_help = out["allowedActions"]["set_readiness_probe_path"]["path"]
+    assert not path_help.startswith("/") and "2xx" in path_help
