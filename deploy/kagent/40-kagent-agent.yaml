@@ -13,7 +13,12 @@ spec:
   provider: Ollama
   model: ${OLLAMA_MODEL}   # must support tool calling
   ollama:
-    host: ${OLLAMA_HOST}   # e.g. http://172.18.0.1:11434 - Ollama must listen on 0.0.0.0
+    host: ${OLLAMA_HOST}   # a DNS name (kagent egress rejects IPs); see 35-ollama-service.yaml
+    options:
+      # Ollama's default context is 4096 tokens. inspect_workload's evidence
+      # pushes the prompt past that, and Ollama silently drops the oldest part -
+      # the system prompt - so the model forgets the workflow mid-task.
+      num_ctx: "16384"
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer

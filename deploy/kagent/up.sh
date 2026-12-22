@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # Bring up the kagent experiment on a throwaway kind cluster.
 #
-#   OLLAMA_HOST=http://172.18.0.1:11434 bash deploy/kagent/up.sh     (run from the repo root, in WSL)
+#   bash deploy/kagent/up.sh     (run from the repo root, in WSL)
+#
+# Ollama runs on the host and must listen on 0.0.0.0:11434; the cluster reaches
+# it through the kind network gateway (35-ollama-service.yaml).
 #
 # Needs: docker, kind >= 0.32, kubectl, helm 3, the kagent CLI (>= 1.1).
 # Everything runs against its own kubeconfig file, never ~/.kube/config, so
 # the home lab cluster can't be touched by mistake.
 #
+# On WSL2 also set GVISOR_PLATFORM=ptrace (see wsl-ptrace/Dockerfile).
+#
 # Tear down:  kind delete cluster --name kagent
 set -euo pipefail
 
 CLUSTER="${CLUSTER:-kagent}"
-OLLAMA_HOST="${OLLAMA_HOST:?set OLLAMA_HOST, e.g. http://172.18.0.1:11434 (Ollama must listen on 0.0.0.0)}"
+# kagent egress accepts DNS names only, so this is a Service name, not an IP.
+OLLAMA_HOST="${OLLAMA_HOST:-http://ollama.ollama.svc.cluster.local:11434}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-qwen3.5:4b}"
 export KUBECONFIG="${KUBECONFIG_KAGENT:-$HOME/.kube/kind-$CLUSTER.yaml}"
 HERE="deploy/kagent"
@@ -33,22 +39,52 @@ kubectl api-resources --api-group=certificates.k8s.io | grep -q podcertificatere
 
 step "kagent"
 if ! kubectl get namespace kagent >/dev/null 2>&1; then
-  # Defaults to OpenAI and reads OPENAI_API_KEY; our agent uses Ollama instead.
-  # Pass e.g. KAGENT_INSTALL_ARGS="--provider Ollama" if the CLI accepts it.
+  # Defaults to OpenAI and reads OPENAI_API_KEY. Our agent brings its own
+  # ModelConfig (local Ollama), so the default one is never used: run with
+  # KAGENT_INSTALL_ARGS="--provider Ollama" OLLAMA_API_KEY=unused.
+  # Its final check port-forwards localhost:8083 and fails if that port is taken
+  # (on Windows with WSL mirrored networking, HTTP.sys may hold it). The
+  # install itself is done by then, so check the cluster instead.
   # shellcheck disable=SC2086
-  kagent install ${KAGENT_INSTALL_ARGS:-}
+  kagent install ${KAGENT_INSTALL_ARGS:-} \
+    || echo "kagent install exited non-zero; checking the cluster instead"
 fi
 kubectl -n kagent get harness kagent-default
+
+if [ "${GVISOR_PLATFORM:-}" = "ptrace" ]; then
+  # WSL2: gVisor's default systrap platform can't start processes there; see
+  # wsl-ptrace/Dockerfile. Swap the worker image for one that runs with ptrace.
+  step "gVisor worker on the ptrace platform"
+  WORKER_IMAGE="$(kubectl -n kagent get workerpool kagent-default -o jsonpath='{.spec.workerImage}')"
+  case "$WORKER_IMAGE" in
+    *-ptrace:*) echo "already using $WORKER_IMAGE" ;;
+    *)
+      PTRACE_IMAGE="ateworker-gvisor-ptrace:${WORKER_IMAGE##*:}"
+      docker build -q --build-arg "WORKER_IMAGE=$WORKER_IMAGE" -t "$PTRACE_IMAGE" "$HERE/wsl-ptrace"
+      kind load docker-image "$PTRACE_IMAGE" --name "$CLUSTER"
+      kubectl -n kagent patch workerpool kagent-default --type merge \
+        -p "{\"spec\":{\"workerImage\":\"$PTRACE_IMAGE\"}}"
+      ;;
+  esac
+fi
 
 step "MCP server image"
 docker build -f Dockerfile.mcp -t aiops-mcp:local .
 kind load docker-image aiops-mcp:local --name "$CLUSTER"
 
 step "MCP server"
-kubectl apply -f "$HERE/00-namespaces.yaml" -f "$HERE/10-mcp-rbac.yaml" \
-              -f "$HERE/20-mcp-server.yaml" -f "$HERE/30-networkpolicy.yaml"
+ipv4() { docker network inspect kind --format "{{range .IPAM.Config}}{{.$1}} {{end}}" \
+  | tr ' ' '\n' | grep -m1 -E '^[0-9]+\.'; }
+KIND_SUBNET="$(ipv4 Subnet)"
+KIND_GATEWAY="$(ipv4 Gateway)"
+echo "kind node network: $KIND_SUBNET, gateway $KIND_GATEWAY"
+kubectl apply -f "$HERE/00-namespaces.yaml" -f "$HERE/10-mcp-rbac.yaml" -f "$HERE/20-mcp-server.yaml"
+sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" "$HERE/30-networkpolicy.yaml" | kubectl apply -f -
 kubectl -n aiops-system rollout restart deploy/aiops-mcp >/dev/null   # pick up a rebuilt image
 kubectl -n aiops-system rollout status deploy/aiops-mcp --timeout=120s
+
+step "Ollama Service -> $KIND_GATEWAY:11434"
+sed -e "s#\${KIND_GATEWAY}#$KIND_GATEWAY#" "$HERE/35-ollama-service.yaml" | kubectl apply -f -
 
 step "kagent agent (model $OLLAMA_MODEL at $OLLAMA_HOST)"
 sed -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" \

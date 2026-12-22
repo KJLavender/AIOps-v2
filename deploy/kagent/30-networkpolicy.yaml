@@ -4,8 +4,8 @@
 #   out: DNS, the Kubernetes API, and the pod network (pre-check a new probe
 #        path). No internet, no LLM.
 #
-# kind defaults: pods 10.244.0.0/16, services 10.96.0.0/12, nodes on the
-# Docker network 172.18.0.0/16. Check with `docker network inspect kind`.
+# kind defaults: pods 10.244.0.0/16, services 10.96.0.0/12. up.sh fills in
+# ${KIND_SUBNET}, the Docker network the nodes are on (`docker network inspect kind`).
 # Which namespace kagent's agent runtimes run in (kagent or ate-system) is not
 # documented; both are allowed until we see it on the cluster.
 apiVersion: networking.k8s.io/v1
@@ -40,7 +40,7 @@ spec:
       ports:
         - {protocol: TCP, port: 443}
     - to:
-        - ipBlock: {cidr: 172.18.0.0/16}      # apiserver on the control-plane node
+        - ipBlock: {cidr: ${KIND_SUBNET}}     # apiserver on the control-plane node
       ports:
         - {protocol: TCP, port: 6443}
     - to:
