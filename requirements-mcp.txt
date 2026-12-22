@@ -1,0 +1,2 @@
+# Only for agents/mcp_server.py (the kagent experiment); the four agents need nothing extra.
+mcp==2.4.0

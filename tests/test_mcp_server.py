@@ -1,0 +1,59 @@
+"""The MCP wiring: three tools, arguments passed through, results returned as data.
+
+Skipped unless the `mcp` package is installed (pip install -r requirements-mcp.txt).
+"""
+import anyio
+import pytest
+
+pytest.importorskip("mcp")
+
+from agents.mcp_server import build  # noqa: E402
+
+
+class RecordingTools:
+    def __init__(self):
+        self.calls = []
+
+    def inspect_workload(self, namespace, pod):
+        self.calls.append(("inspect_workload", namespace, pod))
+        return {"ok": True, "healthy": True, "pod": pod}
+
+    def check_fix(self, namespace, pod, action, params=None):
+        self.calls.append(("check_fix", namespace, pod, action, params))
+        return {"ok": False, "result": "refused", "reason": "nope"}
+
+    def apply_fix(self, namespace, pod, action, params=None):
+        self.calls.append(("apply_fix", namespace, pod, action, params))
+        return {"ok": True, "result": "validated", "change": "x"}
+
+
+def run(coro_fn, *args):
+    return anyio.run(coro_fn, *args)
+
+
+def test_exposes_exactly_three_tools():
+    server = build(RecordingTools())
+    names = {t.name for t in run(server.list_tools)}
+    assert names == {"inspect_workload", "check_fix", "apply_fix"}
+
+
+def test_apply_fix_schema_has_no_symptom_or_patch_argument():
+    server = build(RecordingTools())
+    tool = next(t for t in run(server.list_tools) if t.name == "apply_fix")
+    assert set(tool.input_schema["properties"]) == {"namespace", "pod", "action", "params"}
+    assert set(tool.input_schema["required"]) == {"namespace", "pod", "action"}
+
+
+def test_calls_reach_fix_tools_and_return_structured_results():
+    tools = RecordingTools()
+    server = build(tools)
+    result = run(server.call_tool, "apply_fix",
+                 {"namespace": "demo", "pod": "web-abc", "action": "set_readiness_probe_path",
+                  "params": {"path": "/"}})
+    assert tools.calls == [("apply_fix", "demo", "web-abc", "set_readiness_probe_path", {"path": "/"})]
+    assert not result.is_error
+    assert result.structured_content == {"ok": True, "result": "validated", "change": "x"}
+
+    refused = run(server.call_tool, "check_fix", {"namespace": "demo", "pod": "web-abc", "action": "set_image"})
+    assert refused.structured_content["result"] == "refused"
+    assert tools.calls[-1] == ("check_fix", "demo", "web-abc", "set_image", None)

@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import urllib.error
 import urllib.request
-from typing import Optional
+from typing import Callable, Optional
 
 from aiops import actions, crd
 from aiops.config import Config
@@ -34,6 +34,29 @@ def http_status(url: str) -> Optional[int]:
         return exc.code
     except OSError:
         return None
+
+
+def precheck(config: Config, kube: KubeClient, status_of: Callable[[str], Optional[int]],
+             plan: actions.ActionPlan, deployment: dict, namespace: str,
+             container_name: Optional[str], params: dict) -> Optional[str]:
+    """Why a new readiness path must not be applied yet (it doesn't answer on a running pod), or None."""
+    if plan.action != "set_readiness_probe_path" or not config.action_precheck:
+        return None
+    container = container_from_deployment(deployment, container_name) or {}
+    probe = (container.get("readinessProbe") or {}).get("httpGet") or {}
+    port = probe.get("port")
+    if isinstance(port, str):
+        port = next((p.get("containerPort") for p in container.get("ports", []) if p.get("name") == port), None)
+    path = params.get("path", "")
+    pods = kube.list_pods(namespace=namespace, selector=deployment_selector(deployment))
+    ips = [p.get("status", {}).get("podIP") for p in pods
+           if p.get("status", {}).get("phase") == "Running" and p.get("status", {}).get("podIP")]
+    if not (ips and port):
+        return "no running pod to verify the new path on"
+    status = status_of(f"{(probe.get('scheme') or 'HTTP').lower()}://{ips[0]}:{port}{path}")
+    if status is None or status >= 400:
+        return f"new path {path} answered {status or 'nothing'} on the pod"
+    return None
 
 
 class Repairer:
@@ -63,24 +86,9 @@ class Repairer:
 
     def precheck(self, spec: dict, plan: actions.ActionPlan, deployment: dict) -> Optional[str]:
         """A new readiness path must answer on a running pod before we switch to it."""
-        if plan.action != "set_readiness_probe_path" or not self.config.action_precheck:
-            return None
-        container = container_from_deployment(deployment, spec["target"].get("container") or None) or {}
-        probe = (container.get("readinessProbe") or {}).get("httpGet") or {}
-        port = probe.get("port")
-        if isinstance(port, str):
-            port = next((p.get("containerPort") for p in container.get("ports", []) if p.get("name") == port), None)
-        path = spec["params"].get("path", "")
-        pods = self.kube.list_pods(namespace=spec["target"]["namespace"],
-                                   selector=deployment_selector(deployment))
-        ips = [p.get("status", {}).get("podIP") for p in pods
-               if p.get("status", {}).get("phase") == "Running" and p.get("status", {}).get("podIP")]
-        if not (ips and port):
-            return "no running pod to verify the new path on"
-        status = self.http_status(f"{(probe.get('scheme') or 'HTTP').lower()}://{ips[0]}:{port}{path}")
-        if status is None or status >= 400:
-            return f"new path {path} answered {status or 'nothing'} on the pod"
-        return None
+        return precheck(self.config, self.kube, self.http_status, plan, deployment,
+                        spec["target"]["namespace"], spec["target"].get("container") or None,
+                        spec.get("params") or {})
 
     def apply(self, rem: dict, all_remediations: list[dict]) -> None:
         spec = rem["spec"]
