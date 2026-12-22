@@ -53,6 +53,13 @@ def params_help(config: Config) -> dict[str, dict[str, str]]:
     }
 
 
+# Sent back with every apply_fix that ran. Models (qwen3.5 in the kagent run)
+# often ended the turn on the tool result without telling anyone; a line in the
+# result itself is harder to miss than one in the system prompt.
+AFTER_APPLY = ("This was the final step for this pod. Do not call more tools. Reply to the user "
+               "now in one or two sentences: what changed, and whether it was validated or rolled back.")
+
+
 class Refused(Exception):
     pass
 
@@ -111,6 +118,12 @@ class FixTools:
 
     def apply_fix(self, namespace: str, pod: str, action: str,
                   params: Optional[dict] = None) -> dict[str, Any]:
+        result = self._apply(namespace, pod, action, params)
+        if result.get("result") != "refused":
+            result["next"] = AFTER_APPLY
+        return result
+
+    def _apply(self, namespace: str, pod: str, action: str, params: Optional[dict]) -> dict[str, Any]:
         with self._apply_lock:
             try:
                 if not self.config.auto_fix:

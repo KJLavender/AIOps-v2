@@ -232,3 +232,13 @@ def test_params_help_has_no_sample_values_to_copy(config):
     out = tools(config).inspect_workload("demo", "web-abc")
     path_help = out["allowedActions"]["set_readiness_probe_path"]["path"]
     assert not path_help.startswith("/") and "2xx" in path_help
+
+
+def test_apply_result_tells_the_model_to_report(config):
+    out = tools(config).apply_fix("demo", "web-abc", "set_readiness_probe_path", {"path": "/"})
+    assert out["result"] == "validated" and "Reply to the user" in out["next"]
+    rolled = tools(config, validator=FakeValidator(success=False)).apply_fix(
+        "demo", "web-abc", "set_readiness_probe_path", {"path": "/"})
+    assert rolled["result"] == "rolled_back" and "next" in rolled
+    refused = tools(config).apply_fix("demo", "web-abc", "set_image", {"image": "evil/miner"})
+    assert refused["result"] == "refused" and "next" not in refused
