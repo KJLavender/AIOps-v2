@@ -331,9 +331,9 @@ Found while running it, and fixed:
 - The model once asked for approval of a restart that `check_fix` had just refused. Approving it would have done nothing, because `apply_fix` checks again. A refused `check_fix` now says not to call `apply_fix` with that action, and in the next runs it didn't.
 - The model again once ended without a reply. The trigger's log then shows the last tool result instead of an empty line.
 
-The ntfy push was tested on 2026-12-24 with the home lab's ntfy server. While the trigger kept running, each approval request was pushed once, about two seconds after the agent stopped to wait, and the link opened that chat in the kagent UI. Three more things came up:
+The ntfy push was tested on 2026-12-24 with the home lab's ntfy server. While the trigger kept running, each approval request was pushed once, about two seconds after the trigger noticed it (it checks every 15 seconds), and the link opened that chat in the kagent UI. Three more things came up:
 
-- Other programs were using the GPU that day, and Ollama could only fit 30 of the model's 33 layers on it. One `qwen3.5:9b` call took 20 to 30 minutes, and kagent's model call timed out. The push test used `qwen3.5:4b`, which answered in seconds.
+- `qwen3.5:9b` was very slow that day: single calls took 20 to 30 minutes, and one chat failed when kagent's model call timed out. Desktop programs were holding part of the 8 GB of GPU memory, and Ollama fitted only 30 of the model's 33 layers on the GPU. That is the likely cause, but it was not confirmed. The push test used `qwen3.5:4b`, which answered in seconds.
 - The model passed `params` as a JSON string, which showed up escaped in the notification. The trigger now shows it as an object.
 - `kagent install` once failed because it reached PostgreSQL while the database was restarting after its first setup. `up.sh` now runs it again, up to three times.
 
