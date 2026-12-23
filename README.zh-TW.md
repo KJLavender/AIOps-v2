@@ -280,6 +280,7 @@ kagent 1.x 需要 Kubernetes 1.37，比 home lab 的 k3s 新，所以 `deploy/ka
 OLLAMA_API_KEY=unused KAGENT_INSTALL_ARGS="--provider Ollama" \
 OLLAMA_MODEL=qwen3.5:9b GVISOR_PLATFORM=ptrace \
 bash deploy/kagent/up.sh
+# 選用：APPROVAL_NTFY=http://<ntfy 伺服器>/<topic>，agent 等核可時推送通知
 
 kind delete cluster --name kagent     # 全部刪掉
 ```
@@ -315,7 +316,7 @@ kind delete cluster --name kagent     # 全部刪掉
 kagent 的事件觸發器 khook 還沒更新到支援 kagent 1.x，所以由 `agents/trigger.py` 來做這件事。它用跟 monitor agent 一樣的方式找出壞掉的 pod，再請 `aiops-fixer` 去修。它只能讀 `aiops-demo` 裡的 pod（不能讀 log），網路只能連 API server 和 kagent。`up.sh` 預設會部署它，設 `TRIGGER=off` 就不會。
 
 - 每個 Deployment 加症狀只開一個對話，不是每個 pod 一個；同時最多 `AIOPS_TRIGGER_MAX_ACTIVE`（2）個。
-- agent 等核可時，它會在 log 記下請求內容；如果有設 `AIOPS_APPROVAL_NTFY`，也會用 ntfy 推送對話連結。通知裡沒有 Approve 按鈕，要在 kagent UI 上按。
+- agent 等核可時，它會在 log 記下請求內容；如果有設 `AIOPS_APPROVAL_NTFY`，也會用 ntfy 推送通知，內容是要核可的修改和對話連結。通知裡沒有 Approve 按鈕，要在 kagent UI 上按。跑 `up.sh` 時帶 `APPROVAL_NTFY` 就會設定好；`up.sh` 也會開放觸發器連到那台 ntfy 伺服器，其他地方照樣連不到。連結指向 UI 的 port-forward（`AIOPS_KAGENT_UI_URL`，`http://127.0.0.1:18080`），所以只有在跑 port-forward 的那台電腦上點得開。
 - 超過 `AIOPS_APPROVAL_TTL` 沒人回應的對話會被取消。
 - 對話結束後，同一個問題要等 `AIOPS_INCIDENT_COOLDOWN` 才會再試。同一個問題開了 `AIOPS_TRIGGER_MAX_TRIES`（2）次對話還沒好，就不再開，在 log 記下要由人處理。應用程式恢復正常後重新計算。
 - 觸發器重啟後，會把原本開著的對話接回來，不會重開。
@@ -330,9 +331,15 @@ kagent 的事件觸發器 khook 還沒更新到支援 kagent 1.x，所以由 `ag
 - 模型有一次在 `check_fix` 剛拒絕 restart 之後，還是要求核可這個 restart。就算按了同意也不會發生什麼事，因為 `apply_fix` 會再檢查一次。現在 `check_fix` 拒絕時會說明不要再用這個動作呼叫 `apply_fix`，之後幾次都沒有再發生。
 - 模型又有一次做完沒有回覆。現在遇到這種情況，觸發器的 log 會改記最後一個工具的結果，不會是空的。
 
+2026-12-24 用 home lab 的 ntfy 伺服器測了推送。觸發器沒重啟的情況下，每個核可請求都只推一次，在 agent 停下來等核可後約兩秒送到；點連結會在 kagent UI 打開那個對話。另外發現三件事：
+
+- 那天有其他程式在用 GPU，Ollama 只能把模型 33 層裡的 30 層放進 GPU。`qwen3.5:9b` 一次呼叫要 20 到 30 分鐘，kagent 呼叫模型逾時。推送測試改用 `qwen3.5:4b`，幾秒就回應。
+- 模型把 `params` 當成 JSON 字串傳，通知裡顯示成跳脫過的樣子。現在觸發器會把它解開再顯示。
+- `kagent install` 有一次失敗，因為它連上 PostgreSQL 時，資料庫剛好在第一次設定完後重啟。現在 `up.sh` 會重跑，最多三次。
+
 ### 還沒做的
 
-- ntfy 推送只有單元測試，沒有在叢集上試過。
+- 觸發器推過哪些請求只記在記憶體裡。重啟後，還在等的請求會再推一次。
 - 觸發器把每個問題開過幾次對話記在記憶體裡。重啟後，原本已經放棄的問題又會被開新對話。
 - server 只在重啟前記得哪些修法回滾過，也不會寫入 Outcome。
 - 只測了 readiness 探針的案例，也只在 WSL2 上的 kind 跑過。

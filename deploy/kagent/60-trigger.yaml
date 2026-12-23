@@ -4,9 +4,10 @@
 #
 # Same image as the MCP server, different command. up.sh fills in ${KIND_SUBNET}.
 #
-# Notifications: set AIOPS_APPROVAL_NTFY to an ntfy topic URL to get a push with
-# a link to the conversation whenever the agent waits for approval. The
-# NetworkPolicy below then needs one more egress rule to reach that ntfy server.
+# Notifications: run up.sh with APPROVAL_NTFY=<ntfy topic URL> to get a push with
+# a link to the conversation whenever the agent waits for approval. up.sh sets
+# AIOPS_APPROVAL_NTFY and adds a NetworkPolicy that lets the trigger reach that
+# ntfy server and nothing else new.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

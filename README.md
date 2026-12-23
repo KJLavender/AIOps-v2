@@ -280,6 +280,7 @@ kagent 1.x needs Kubernetes 1.37, newer than the home lab's k3s, so `deploy/kage
 OLLAMA_API_KEY=unused KAGENT_INSTALL_ARGS="--provider Ollama" \
 OLLAMA_MODEL=qwen3.5:9b GVISOR_PLATFORM=ptrace \
 bash deploy/kagent/up.sh
+# Optional: APPROVAL_NTFY=http://<ntfy server>/<topic> for a push when the agent waits
 
 kind delete cluster --name kagent     # remove everything
 ```
@@ -315,7 +316,7 @@ Called directly as if a person had already approved, `apply_fix` still refused `
 khook, kagent's event trigger, hasn't been updated for kagent 1.x, so `agents/trigger.py` does that job. It finds broken pods the same way the monitor agent does and asks `aiops-fixer` to fix each one. It can only read pods in `aiops-demo` (not their logs), and its network access is limited to the API server and kagent. `up.sh` deploys it unless `TRIGGER=off`.
 
 - One chat per Deployment and symptom, not per pod, at most `AIOPS_TRIGGER_MAX_ACTIVE` (2) at a time.
-- When the agent waits for approval, it logs the request and, if `AIOPS_APPROVAL_NTFY` is set, sends an ntfy link to the chat. The notification has no Approve button. You approve in the kagent UI.
+- When the agent waits for approval, it logs the request and, if `AIOPS_APPROVAL_NTFY` is set, sends an ntfy notification with the requested change and a link to the chat. The notification has no Approve button. You approve in the kagent UI. Run `up.sh` with `APPROVAL_NTFY` to set it; `up.sh` also opens the trigger's network access to that ntfy server only. The link points at the UI port-forward (`AIOPS_KAGENT_UI_URL`, `http://127.0.0.1:18080`), so it opens only on the machine running the port-forward.
 - A chat nobody answers within `AIOPS_APPROVAL_TTL` is cancelled.
 - After a chat ends it waits `AIOPS_INCIDENT_COOLDOWN` before trying the same problem again. After `AIOPS_TRIGGER_MAX_TRIES` (2) chats for a problem that is still there, it stops and logs that a person has to look. The count starts over once the app is healthy.
 - After a restart it takes back the chats it had open instead of starting them again.
@@ -330,9 +331,15 @@ Found while running it, and fixed:
 - The model once asked for approval of a restart that `check_fix` had just refused. Approving it would have done nothing, because `apply_fix` checks again. A refused `check_fix` now says not to call `apply_fix` with that action, and in the next runs it didn't.
 - The model again once ended without a reply. The trigger's log then shows the last tool result instead of an empty line.
 
+The ntfy push was tested on 2026-12-24 with the home lab's ntfy server. While the trigger kept running, each approval request was pushed once, about two seconds after the agent stopped to wait, and the link opened that chat in the kagent UI. Three more things came up:
+
+- Other programs were using the GPU that day, and Ollama could only fit 30 of the model's 33 layers on it. One `qwen3.5:9b` call took 20 to 30 minutes, and kagent's model call timed out. The push test used `qwen3.5:4b`, which answered in seconds.
+- The model passed `params` as a JSON string, which showed up escaped in the notification. The trigger now shows it as an object.
+- `kagent install` once failed because it reached PostgreSQL while the database was restarting after its first setup. `up.sh` now runs it again, up to three times.
+
 ### Not done yet
 
-- The ntfy push was tested only in unit tests, not on the cluster.
+- The trigger remembers which requests it has pushed only in memory. After a restart, a request that is still waiting is pushed again.
 - The trigger keeps its count of chats per problem in memory. After a restart, a problem it had given up on gets new chats.
 - The server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes.
 - Only the readiness probe cases were tried, and only on kind under WSL2.

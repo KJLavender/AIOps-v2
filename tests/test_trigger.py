@@ -211,12 +211,14 @@ def test_notification_links_the_conversation_and_has_no_approve_button(config, m
     config.approval_ntfy_url = "http://ntfy.local/aiops-approvals"
     job = trig.Job("demo/web/NotReady", "demo", "web", "web-x", "task-1", "ctx-1", started=0)
     ok = trig.ntfy_notify(config, TriggerSettings(ui_url="http://127.0.0.1:18080"), job,
-                          [{"id": "a1", "name": "apply_fix", "args": {"action": "set_readiness_probe_path"}}])
+                          [{"id": "a1", "name": "apply_fix", "args": {"action": "set_readiness_probe_path",
+                                                                       "params": "{\"path\": \"/\"}"}}])
     body = sent["body"]
     assert ok and sent["url"] == "http://ntfy.local/" and body["topic"] == "aiops-approvals"
     assert body["click"] == "http://127.0.0.1:18080/agents/ctx-1/conversation"
     assert [a["action"] for a in body["actions"]] == ["view"]   # approving happens in kagent, signed in
-    assert "apply_fix" in body["message"]
+    # qwen3.5 sent params as a JSON string; the push on kind showed it escaped.
+    assert body["message"].startswith('apply_fix {"action": "set_readiness_probe_path", "params": {"path": "/"}}')
     config.approval_ntfy_url = ""
     assert trig.ntfy_notify(config, TriggerSettings(), job, []) is False
 

@@ -12,7 +12,8 @@
 #
 # On WSL2 also set GVISOR_PLATFORM=ptrace (see wsl-ptrace/Dockerfile).
 # TRIGGER=off skips agents/trigger.py (60-trigger.yaml), which opens a chat
-# for each broken app by itself.
+# for each broken app by itself. APPROVAL_NTFY=http://<ntfy server>/<topic>
+# makes it push a link to the chat when the agent waits for approval.
 #
 # Tear down:  kind delete cluster --name kagent
 set -euo pipefail
@@ -40,17 +41,20 @@ kubectl api-resources --api-group=certificates.k8s.io | grep -q podcertificatere
   || { echo "cluster lacks PodCertificateRequest; kagent 1.x needs Kubernetes 1.37+" >&2; exit 1; }
 
 step "kagent"
-if ! kubectl get namespace kagent >/dev/null 2>&1; then
-  # Defaults to OpenAI and reads OPENAI_API_KEY. Our agent brings its own
-  # ModelConfig (local Ollama), so the default one is never used: run with
-  # KAGENT_INSTALL_ARGS="--provider Ollama" OLLAMA_API_KEY=unused.
-  # Its final check port-forwards localhost:8083 and fails if that port is taken
-  # (on Windows with WSL mirrored networking, HTTP.sys may hold it). The
-  # install itself is done by then, so check the cluster instead.
+# Defaults to OpenAI and reads OPENAI_API_KEY. Our agent brings its own
+# ModelConfig (local Ollama), so the default one is never used: run with
+# KAGENT_INSTALL_ARGS="--provider Ollama" OLLAMA_API_KEY=unused.
+# Its final check port-forwards localhost:8083 and fails if that port is taken
+# (on Windows with WSL mirrored networking, HTTP.sys may hold it). The install
+# itself is done by then, so success is judged by the cluster, not the exit code.
+# It can also fail early when it reaches PostgreSQL during the restart that
+# follows initdb ("the database system is shutting down"); running it again works.
+for try in 1 2 3; do
+  kubectl -n kagent get harness kagent-default >/dev/null 2>&1 && break
+  [ "$try" = 1 ] || { echo "kagent not ready; installing again in 20s"; sleep 20; }
   # shellcheck disable=SC2086
-  kagent install ${KAGENT_INSTALL_ARGS:-} \
-    || echo "kagent install exited non-zero; checking the cluster instead"
-fi
+  kagent install ${KAGENT_INSTALL_ARGS:-} || echo "kagent install exited non-zero; checking the cluster"
+done
 kubectl -n kagent get harness kagent-default
 
 if [ "${GVISOR_PLATFORM:-}" = "ptrace" ]; then
@@ -99,6 +103,33 @@ if [ "${TRIGGER:-on}" != "off" ]; then
   # Starts a conversation for each broken app by itself; TRIGGER=off to chat by hand only.
   step "trigger"
   sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" "$HERE/60-trigger.yaml" | kubectl apply -f -
+  if [ -n "${APPROVAL_NTFY:-}" ]; then
+    # Push a link when the agent waits for approval. The trigger's egress is
+    # closed, so open it to the ntfy server's address (as resolved now) only.
+    NTFY_HOST="$(sed -E 's#^[a-z]+://([^/:]+).*#\1#' <<<"$APPROVAL_NTFY")"
+    NTFY_PORT="$(sed -nE 's#^[a-z]+://[^/:]+:([0-9]+).*#\1#p' <<<"$APPROVAL_NTFY")"
+    [ -n "$NTFY_PORT" ] || { [[ "$APPROVAL_NTFY" == https://* ]] && NTFY_PORT=443 || NTFY_PORT=80; }
+    NTFY_IP="$(getent ahostsv4 "$NTFY_HOST" | awk 'NR==1 {print $1}')"
+    [ -n "$NTFY_IP" ] || { echo "cannot resolve $NTFY_HOST" >&2; exit 1; }
+    echo "ntfy: $APPROVAL_NTFY ($NTFY_IP:$NTFY_PORT)"
+    kubectl -n aiops-system set env deploy/aiops-trigger AIOPS_APPROVAL_NTFY="$APPROVAL_NTFY" >/dev/null
+    kubectl apply -f - <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-trigger-ntfy
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {app: aiops-trigger}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: $NTFY_IP/32}
+      ports:
+        - {protocol: TCP, port: $NTFY_PORT}
+EOF
+  fi
   kubectl -n aiops-system rollout restart deploy/aiops-trigger >/dev/null
   kubectl -n aiops-system rollout status deploy/aiops-trigger --timeout=120s
 fi
