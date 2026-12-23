@@ -1,0 +1,147 @@
+# The trigger (agents/trigger.py): finds broken pods in aiops-demo and asks the
+# aiops-fixer agent to fix each one, so nobody has to start the chat. It changes
+# nothing itself: it may read pods (not logs), and talk to kagent.
+#
+# Same image as the MCP server, different command. up.sh fills in ${KIND_SUBNET}.
+#
+# Notifications: set AIOPS_APPROVAL_NTFY to an ntfy topic URL to get a push with
+# a link to the conversation whenever the agent waits for approval. The
+# NetworkPolicy below then needs one more egress rule to reach that ntfy server.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aiops-trigger
+  namespace: aiops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-trigger
+  namespace: aiops-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-trigger
+  namespace: aiops-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-trigger
+subjects:
+  - kind: ServiceAccount
+    name: aiops-trigger
+    namespace: aiops-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-trigger
+  namespace: aiops-system
+  labels:
+    app: aiops-trigger
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # one instance: it keeps open conversations in memory
+  selector:
+    matchLabels:
+      app: aiops-trigger
+  template:
+    metadata:
+      labels:
+        app: aiops-trigger
+    spec:
+      serviceAccountName: aiops-trigger
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: trigger
+          image: aiops-mcp:local
+          imagePullPolicy: Never
+          command: ["python", "-m", "agents.trigger"]
+          env:
+            - name: AIOPS_ALL_NAMESPACES
+              value: "false"
+            - name: AIOPS_NAMESPACES
+              value: "aiops-demo"
+            - name: AIOPS_NOT_READY_GRACE
+              value: "60"
+            - name: AIOPS_INCIDENT_COOLDOWN   # after a conversation ends, wait this long before another one
+              value: "600"
+            - name: AIOPS_APPROVAL_TTL        # cancel a conversation nobody answers
+              value: "3600"
+            - name: AIOPS_KAGENT_URL
+              value: "http://kagent-controller.kagent.svc.cluster.local:8083"
+            - name: AIOPS_KAGENT_AGENT
+              value: "kagent/aiops-fixer"
+            - name: AIOPS_KAGENT_UI_URL       # where a person opens the UI (the port-forward in up.sh's notes)
+              value: "http://127.0.0.1:18080"
+            - name: AIOPS_APPROVAL_NTFY
+              value: ""
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 10m, memory: 48Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-trigger
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels:
+      app: aiops-trigger
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock: {cidr: 10.96.0.1/32}       # kubernetes Service VIP
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - ipBlock: {cidr: ${KIND_SUBNET}}     # apiserver on the control-plane node
+      ports:
+        - {protocol: TCP, port: 6443}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kagent}
+      ports:
+        - {protocol: TCP, port: 8083}         # kagent controller: A2A

@@ -237,7 +237,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 118 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 128 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 3 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -312,7 +312,7 @@ Called directly as if a person had already approved, `apply_fix` still refused `
 
 ### Not done yet
 
-- Nothing starts a chat on its own. A person has to ask. khook, kagent's event trigger, hasn't been updated for kagent 1.x.
+- `agents/trigger.py` starts a chat for each broken app by itself, since khook (kagent's event trigger) hasn't been updated for kagent 1.x. It opens one chat per Deployment and symptom, sends an ntfy link when the agent waits for approval, and cancels a chat nobody answers within `AIOPS_APPROVAL_TTL`. It is covered by unit tests but has not been run on a cluster yet. `up.sh` deploys it unless `TRIGGER=off`.
 - The server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes.
 - Only the readiness probe cases were tried, and only on kind under WSL2.
 
@@ -321,7 +321,7 @@ Called directly as if a person had already approved, `apply_fix` still refused `
 ```
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py (human approval)  outcomes.py (scores vs. results)
-             fixer.py + mcp_server.py (the fixes as MCP tools, for kagent)
+             fixer.py + mcp_server.py (the fixes as MCP tools, for kagent)  trigger.py (starts kagent chats)
 aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, judge.py,
              websearch.py, evidence.py (capture and cleaning), crd.py (object store), metrics.py
 crds/        Incident, Remediation, Lesson, Outcome

@@ -237,7 +237,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 118 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 128 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 3 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -312,7 +312,7 @@ kind delete cluster --name kagent     # 全部刪掉
 
 ### 還沒做的
 
-- 還不會自己開始對話，要人開口。kagent 的事件觸發器 khook 還沒更新到支援 kagent 1.x。
+- `agents/trigger.py` 會自己替每個壞掉的應用程式開對話，因為 kagent 的事件觸發器 khook 還沒更新到支援 kagent 1.x。它每個 Deployment 加症狀只開一個對話，agent 等核可時用 ntfy 推送對話連結，超過 `AIOPS_APPROVAL_TTL` 沒人回應就取消。目前只有單元測試，還沒在叢集上跑過。`up.sh` 預設會部署它，設 `TRIGGER=off` 就不會。
 - server 只在重啟前記得哪些修法回滾過，也不會寫入 Outcome。
 - 只測了 readiness 探針的案例，也只在 WSL2 上的 kind 跑過。
 
@@ -321,7 +321,7 @@ kind delete cluster --name kagent     # 全部刪掉
 ```
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py（人工核可）  outcomes.py（分數與實際結果）
-             fixer.py + mcp_server.py（把修法包成 MCP 工具，給 kagent 用）
+             fixer.py + mcp_server.py（把修法包成 MCP 工具，給 kagent 用）  trigger.py（自動開 kagent 對話）
 aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、guard.py、judge.py、
              websearch.py、evidence.py（擷取與清理）、crd.py（物件儲存）、metrics.py
 crds/        Incident、Remediation、Lesson、Outcome

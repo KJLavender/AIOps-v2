@@ -11,6 +11,8 @@
 # the home lab cluster can't be touched by mistake.
 #
 # On WSL2 also set GVISOR_PLATFORM=ptrace (see wsl-ptrace/Dockerfile).
+# TRIGGER=off skips agents/trigger.py (60-trigger.yaml), which opens a chat
+# for each broken app by itself.
 #
 # Tear down:  kind delete cluster --name kagent
 set -euo pipefail
@@ -93,12 +95,22 @@ sed -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" 
 step "test cases"
 kubectl apply -f "$HERE/50-test-cases.yaml"
 
+if [ "${TRIGGER:-on}" != "off" ]; then
+  # Starts a conversation for each broken app by itself; TRIGGER=off to chat by hand only.
+  step "trigger"
+  sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" "$HERE/60-trigger.yaml" | kubectl apply -f -
+  kubectl -n aiops-system rollout restart deploy/aiops-trigger >/dev/null
+  kubectl -n aiops-system rollout status deploy/aiops-trigger --timeout=120s
+fi
+
 cat <<EOF
 
 Done. Next:
   export KUBECONFIG=$KUBECONFIG
   kubectl -n kagent get agent,remotemcpserver,modelconfig     # all Ready?
   kubectl -n aiops-demo get pods                              # wait ~1 min until they are NotReady
-  kagent dashboard   (or port-forward the kagent UI) and chat with aiops-fixer:
+  kubectl -n kagent port-forward svc/kagent-ui 18080:8080 &   # then open http://127.0.0.1:18080
+  kubectl -n aiops-system logs -f deploy/aiops-trigger        # conversations the trigger starts
+In the UI, approve or reject what aiops-fixer asks for, or start a chat yourself:
     "Pod <name> in aiops-demo is not ready. Fix it."
 EOF
