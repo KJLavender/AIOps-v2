@@ -79,6 +79,8 @@ spec:
               value: "600"
             - name: AIOPS_APPROVAL_TTL        # cancel a conversation nobody answers
               value: "3600"
+            - name: AIOPS_TRIGGER_MAX_TRIES   # conversations per problem before leaving it to a person
+              value: "2"
             - name: AIOPS_KAGENT_URL
               value: "http://kagent-controller.kagent.svc.cluster.local:8083"
             - name: AIOPS_KAGENT_AGENT

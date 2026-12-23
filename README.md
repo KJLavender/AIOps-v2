@@ -237,7 +237,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 128 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 133 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 3 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -284,7 +284,7 @@ bash deploy/kagent/up.sh
 kind delete cluster --name kagent     # remove everything
 ```
 
-Then open the kagent UI and ask `aiops-fixer` to fix a pod in `aiops-demo`. The comments at the top of each file in `deploy/kagent/` explain the settings.
+About a minute after the apps start, the trigger (below) opens a chat for each one. Open the kagent UI to approve or reject what `aiops-fixer` asks for, or start a chat yourself. The comments at the top of each file in `deploy/kagent/` explain the settings.
 
 ### Results
 
@@ -310,9 +310,30 @@ Called directly as if a person had already approved, `apply_fix` still refused `
 - The Approve / Reject buttons only appear for chats started with kagent's approval extension. The UI sends it; `kagent agent invoke` doesn't. A script has to send the `A2A-Extensions` header.
 - On WSL2, gVisor (the sandbox kagent runs agents in) fails to start any process with its default platform ("creating process: out of memory"). `GVISOR_PLATFORM=ptrace` switches the worker to the ptrace platform. kind also needs `fs.inotify.max_user_instances` raised to 512. kagent's network rules don't accept IP addresses, so the agent reaches Ollama through a Service name.
 
+### Starting chats automatically
+
+khook, kagent's event trigger, hasn't been updated for kagent 1.x, so `agents/trigger.py` does that job. It finds broken pods the same way the monitor agent does and asks `aiops-fixer` to fix each one. It can only read pods in `aiops-demo` (not their logs), and its network access is limited to the API server and kagent. `up.sh` deploys it unless `TRIGGER=off`.
+
+- One chat per Deployment and symptom, not per pod, at most `AIOPS_TRIGGER_MAX_ACTIVE` (2) at a time.
+- When the agent waits for approval, it logs the request and, if `AIOPS_APPROVAL_NTFY` is set, sends an ntfy link to the chat. The notification has no Approve button. You approve in the kagent UI.
+- A chat nobody answers within `AIOPS_APPROVAL_TTL` is cancelled.
+- After a chat ends it waits `AIOPS_INCIDENT_COOLDOWN` before trying the same problem again. After `AIOPS_TRIGGER_MAX_TRIES` (2) chats for a problem that is still there, it stops and logs that a person has to look. The count starts over once the app is healthy.
+- After a restart it takes back the chats it had open instead of starting them again.
+
+On 2026-12-23 it ran on the kind cluster with all four apps. Approvals were answered by a script with the same rules as the table above. It opened two chats, queued the other two, and started each queued one when a slot freed up. The results matched the table. With the cooldown set to 60 seconds, `case-wrong-port` and `case-exec-probe` each got a second chat, still weren't fixed, and the trigger left them alone after that. A restart of the trigger took back both open chats. In a last round nobody answered: the trigger logged each approval request, and with `AIOPS_APPROVAL_TTL` set to 120 seconds it cancelled each chat after two minutes.
+
+Found while running it, and fixed:
+
+- kagent holds the reply to a new message until the agent's whole turn is over, which can take minutes. The trigger timed out after 60 seconds while the chat kept running in kagent, and it lost track of the chat. It now asks kagent to return at once.
+- Sending the same message ID again did not get the same chat back; kagent opened a new one. The trigger now tags each chat with its Deployment and symptom and, after a restart, finds the open ones by that tag.
+- With the cooldown alone, a problem no allowed action can fix got a new chat every 10 minutes, each asking for approval again. That is why there is now a limit on chats per problem.
+- The model once asked for approval of a restart that `check_fix` had just refused. Approving it would have done nothing, because `apply_fix` checks again. A refused `check_fix` now says not to call `apply_fix` with that action, and in the next runs it didn't.
+- The model again once ended without a reply. The trigger's log then shows the last tool result instead of an empty line.
+
 ### Not done yet
 
-- `agents/trigger.py` starts a chat for each broken app by itself, since khook (kagent's event trigger) hasn't been updated for kagent 1.x. It opens one chat per Deployment and symptom, sends an ntfy link when the agent waits for approval, and cancels a chat nobody answers within `AIOPS_APPROVAL_TTL`. It is covered by unit tests but has not been run on a cluster yet. `up.sh` deploys it unless `TRIGGER=off`.
+- The ntfy push was tested only in unit tests, not on the cluster.
+- The trigger keeps its count of chats per problem in memory. After a restart, a problem it had given up on gets new chats.
 - The server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes.
 - Only the readiness probe cases were tried, and only on kind under WSL2.
 

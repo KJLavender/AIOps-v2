@@ -216,6 +216,7 @@ def test_restart_refused_when_latest_probe_failure_is_4xx(config):
     kube = FakeKube(events=PROBE_REFUSED + "\n" + PROBE_404)   # startup refusal, then 404s
     out = tools(config, kube).check_fix("demo", "web-abc", "rollout_restart")
     assert not out["ok"] and "statuscode: 404" in out["reason"]
+    assert "do not call it" in out["next"]   # the model asked for approval of a refused restart on kind
 
 
 def test_restart_allowed_for_exec_probe_then_rolled_back(config):

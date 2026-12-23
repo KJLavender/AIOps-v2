@@ -237,7 +237,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 128 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 133 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 3 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -284,7 +284,7 @@ bash deploy/kagent/up.sh
 kind delete cluster --name kagent     # 全部刪掉
 ```
 
-接著打開 kagent UI，請 `aiops-fixer` 修 `aiops-demo` 裡的 pod。`deploy/kagent/` 裡每個檔案開頭的註解有說明各項設定。
+應用程式啟動大約一分鐘後，觸發器（見下方）會替每個壞掉的應用程式開一個對話。打開 kagent UI 就能對 `aiops-fixer` 的請求按 Approve 或 Reject，也可以自己開對話。`deploy/kagent/` 裡每個檔案開頭的註解有說明各項設定。
 
 ### 結果
 
@@ -310,9 +310,30 @@ kind delete cluster --name kagent     # 全部刪掉
 - 只有帶著 kagent 核可擴充開始的對話，才會出現 Approve / Reject 按鈕。UI 會帶，`kagent agent invoke` 不會。用程式送任務時要自己帶 `A2A-Extensions` header。
 - 在 WSL2 上，gVisor（kagent 用來隔離 agent 的沙箱）用預設模式連一個程序都啟動不了（「creating process: out of memory」）。設 `GVISOR_PLATFORM=ptrace` 會把 worker 換成 ptrace 模式。kind 也需要把 `fs.inotify.max_user_instances` 調到 512。kagent 的網路規則不接受 IP，所以 agent 透過 Service 名稱連 Ollama。
 
+### 自動開對話
+
+kagent 的事件觸發器 khook 還沒更新到支援 kagent 1.x，所以由 `agents/trigger.py` 來做這件事。它用跟 monitor agent 一樣的方式找出壞掉的 pod，再請 `aiops-fixer` 去修。它只能讀 `aiops-demo` 裡的 pod（不能讀 log），網路只能連 API server 和 kagent。`up.sh` 預設會部署它，設 `TRIGGER=off` 就不會。
+
+- 每個 Deployment 加症狀只開一個對話，不是每個 pod 一個；同時最多 `AIOPS_TRIGGER_MAX_ACTIVE`（2）個。
+- agent 等核可時，它會在 log 記下請求內容；如果有設 `AIOPS_APPROVAL_NTFY`，也會用 ntfy 推送對話連結。通知裡沒有 Approve 按鈕，要在 kagent UI 上按。
+- 超過 `AIOPS_APPROVAL_TTL` 沒人回應的對話會被取消。
+- 對話結束後，同一個問題要等 `AIOPS_INCIDENT_COOLDOWN` 才會再試。同一個問題開了 `AIOPS_TRIGGER_MAX_TRIES`（2）次對話還沒好，就不再開，在 log 記下要由人處理。應用程式恢復正常後重新計算。
+- 觸發器重啟後，會把原本開著的對話接回來，不會重開。
+
+2026-12-23 在 kind 叢集上用四個應用程式跑過一次。核可由一支腳本代按，規則跟上面的表格一樣。它先開兩個對話，另外兩個排隊，有空位就接上。結果跟表格一致。把冷卻時間設成 60 秒後，`case-wrong-port` 和 `case-exec-probe` 各開了第二次對話，還是沒修好，之後觸發器就不再理它們。重啟觸發器時，兩個開著的對話都有接回來。最後一輪刻意不按核可：觸發器在 log 記下了每個核可請求；把 `AIOPS_APPROVAL_TTL` 設成 120 秒後，每個對話兩分鐘後都被取消。
+
+實際跑時發現、已經修正的問題：
+
+- kagent 收到新訊息後，要等 agent 整輪跑完才回應，可能要好幾分鐘。觸發器 60 秒就逾時了，但對話在 kagent 裡照樣繼續跑，觸發器卻失去了它的下落。現在改成請 kagent 立刻回傳。
+- 用同一個 message ID 重送，kagent 並不會回傳原本的對話，而是開一個新的。現在觸發器會在每個對話上標記 Deployment 和症狀，重啟後靠這個標記找回還開著的對話。
+- 只有冷卻時間的話，沒有任何允許動作能修的問題，每 10 分鐘就會開一個新對話，每次都要人再核可一次。所以現在加了每個問題的對話次數上限。
+- 模型有一次在 `check_fix` 剛拒絕 restart 之後，還是要求核可這個 restart。就算按了同意也不會發生什麼事，因為 `apply_fix` 會再檢查一次。現在 `check_fix` 拒絕時會說明不要再用這個動作呼叫 `apply_fix`，之後幾次都沒有再發生。
+- 模型又有一次做完沒有回覆。現在遇到這種情況，觸發器的 log 會改記最後一個工具的結果，不會是空的。
+
 ### 還沒做的
 
-- `agents/trigger.py` 會自己替每個壞掉的應用程式開對話，因為 kagent 的事件觸發器 khook 還沒更新到支援 kagent 1.x。它每個 Deployment 加症狀只開一個對話，agent 等核可時用 ntfy 推送對話連結，超過 `AIOPS_APPROVAL_TTL` 沒人回應就取消。目前只有單元測試，還沒在叢集上跑過。`up.sh` 預設會部署它，設 `TRIGGER=off` 就不會。
+- ntfy 推送只有單元測試，沒有在叢集上試過。
+- 觸發器把每個問題開過幾次對話記在記憶體裡。重啟後，原本已經放棄的問題又會被開新對話。
 - server 只在重啟前記得哪些修法回滾過，也不會寫入 Outcome。
 - 只測了 readiness 探針的案例，也只在 WSL2 上的 kind 跑過。
 

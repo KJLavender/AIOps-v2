@@ -28,14 +28,20 @@ class FakeClient:
     def __init__(self):
         self.sent, self.cancelled, self.tasks, self.fail_send = [], [], {}, False
 
-    def send(self, text, message_id):
+    def send(self, text, key):
         if self.fail_send:
             raise OSError("kagent unreachable")
         task_id = f"task-{len(self.sent) + 1}"
-        self.sent.append((text, message_id))
+        self.sent.append((text, key))
         self.tasks[task_id] = {"id": task_id, "contextId": f"ctx-{len(self.sent)}",
-                               "status": {"state": "TASK_STATE_WORKING"}}
+                               "status": {"state": "TASK_STATE_WORKING"},
+                               "history": [{"metadata": {trig.KEY: key}}]}
         return self.tasks[task_id]
+
+    def list_tasks(self):
+        if self.fail_send:
+            raise OSError("kagent unreachable")
+        return list(self.tasks.values())
 
     def get(self, task_id):
         return self.tasks[task_id]
@@ -114,7 +120,6 @@ def test_finished_task_starts_cooldown_then_a_new_conversation(config):
     clock.now += 601
     t.step()
     assert len(client.sent) == 2
-    assert client.sent[0][1] != client.sent[1][1]  # a new message id, so kagent opens a new task
 
 
 def test_unanswered_approval_is_cancelled_after_ttl(config):
@@ -148,6 +153,27 @@ def test_kagent_down_leaves_no_half_job(config):
     assert len(client.sent) == 1
 
 
+def test_restart_takes_open_conversations_back_instead_of_starting_again(config):
+    t, client, _, _ = make(config, [pod("web-abc123-x1")])
+    t.step()
+    client.tasks["ui-chat"] = {"id": "ui-chat", "contextId": "c-ui", "status": {"state": "TASK_STATE_WORKING"},
+                               "history": [{"metadata": {}}]}
+    client.tasks["old"] = {"id": "old", "contextId": "c-old", "status": {"state": "TASK_STATE_COMPLETED"},
+                           "history": [{"metadata": {trig.KEY: "demo/api/NotReady"}}]}
+    restarted = Trigger(t.config, t.collector.kube, client, t.settings, notify=t.notify, clock=t.clock)
+    restarted.step()
+    assert len(client.sent) == 1                       # nothing new for demo/web
+    assert set(restarted.jobs) == {"demo/web/NotReady"}  # not the UI chat, not the finished one
+    assert restarted.jobs["demo/web/NotReady"].task_id == "task-1"
+
+
+def test_nothing_starts_until_open_conversations_are_known(config):
+    t, client, _, _ = make(config, [pod("web-abc123-x1")])
+    client.fail_send = True   # ListTasks fails too
+    t.step()
+    assert t.adopted is False and client.sent == []
+
+
 def test_client_sends_the_hitl_header_and_user(monkeypatch):
     seen = {}
 
@@ -167,11 +193,14 @@ def test_client_sends_the_hitl_header_and_user(monkeypatch):
 
     monkeypatch.setattr(trig.urllib.request, "urlopen", fake_urlopen)
     client = A2AClient(TriggerSettings(kagent_url="http://kagent:8083", agent="kagent/aiops-fixer", user="me"))
-    assert client.send("fix it", "m1") == {"id": "t1", "contextId": "c1"}
+    assert client.send("fix it", "demo/web/NotReady") == {"id": "t1", "contextId": "c1"}
     assert seen["url"] == "http://kagent:8083/agents/kagent/aiops-fixer"
     headers = {k.lower(): v for k, v in seen["headers"].items()}
     assert headers["a2a-extensions"] == HITL and headers["a2a-version"] == "1.0" and headers["x-user-id"] == "me"
-    assert seen["body"]["method"] == "SendMessage" and seen["body"]["params"]["message"]["messageId"] == "m1"
+    message = seen["body"]["params"]["message"]
+    assert seen["body"]["method"] == "SendMessage" and message["metadata"] == {trig.KEY: "demo/web/NotReady"}
+    # Found on kind: without this kagent holds the reply until the whole turn ends.
+    assert seen["body"]["params"]["configuration"] == {"returnImmediately": True}
 
 
 def test_notification_links_the_conversation_and_has_no_approve_button(config, monkeypatch):
@@ -190,3 +219,45 @@ def test_notification_links_the_conversation_and_has_no_approve_button(config, m
     assert "apply_fix" in body["message"]
     config.approval_ntfy_url = ""
     assert trig.ntfy_notify(config, TriggerSettings(), job, []) is False
+
+
+def test_a_wait_is_logged_once_even_without_ntfy(config, caplog):
+    config.approval_ntfy_url = ""
+    config.all_namespaces = True
+    client = FakeClient()
+    t = Trigger(config, FakeKube([pod("web-abc123-x1")]), client, TriggerSettings())
+    t.step()
+    client.wait_for("task-1", "a1")
+    with caplog.at_level("INFO", logger="agents.trigger"):
+        t.step()
+        t.step()
+    assert sum("waits for approval" in r.message for r in caplog.records) == 1
+
+
+def test_gives_up_after_max_tries_until_the_workload_is_healthy(config):
+    config.incident_cooldown_seconds = 600
+    broken = pod("web-abc123-x1")
+    t, client, _, clock = make(config, [broken], max_tries=2)
+    for n in (1, 2):
+        t.step()
+        client.finish(f"task-{n}", "Rolled back.")
+        t.step()
+        clock.now += 601
+    t.step()
+    t.step()
+    assert len(client.sent) == 2 and "demo/web/NotReady" in t.gave_up   # no third conversation
+    t.collector.kube.pods = [pod("web-abc123-x1", ready=True)]
+    t.step()
+    t.collector.kube.pods = [broken]
+    t.step()
+    assert len(client.sent) == 3   # broke again later: counted from zero
+
+
+def test_last_reply_falls_back_to_the_last_tool_result():
+    from agents.trigger import last_reply
+    task = {"artifacts": [{"parts": [{"text": "Checking."}]},
+                          {"parts": [{"data": {"name": "apply_fix", "response": {"output": {
+                              "ok": False, "result": "rolled_back", "detail": "rollout did not complete"}}}}]}]}
+    assert last_reply(task) == "(no reply) last tool apply_fix: rolled_back rollout did not complete"
+    task["artifacts"].append({"parts": [{"text": "Rolled back; a person should look at the probe."}]})
+    assert last_reply(task) == "Rolled back; a person should look at the probe."

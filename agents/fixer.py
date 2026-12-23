@@ -59,6 +59,13 @@ def params_help(config: Config) -> dict[str, dict[str, str]]:
 AFTER_APPLY = ("This was the final step for this pod. Do not call more tools. Reply to the user "
                "now in one or two sentences: what changed, and whether it was validated or rolled back.")
 
+# Sent back with a refused check_fix. In the trigger run on kind the model called
+# apply_fix with an action check_fix had just refused, which asks a person to
+# approve something apply_fix will refuse anyway.
+AFTER_REFUSED_CHECK = ("apply_fix would refuse this too, so do not call it with this action and "
+                       "parameters. Try a different action only if the evidence supports it; "
+                       "otherwise reply to the user and stop.")
+
 
 class Refused(Exception):
     pass
@@ -112,7 +119,7 @@ class FixTools:
         try:
             target, plan, _ = self._evaluate(namespace, pod, action, params)
         except Refused as exc:
-            return self._refused("check", namespace, pod, exc, action=action)
+            return {**self._refused("check", namespace, pod, exc, action=action), "next": AFTER_REFUSED_CHECK}
         return {"ok": True, "deployment": target.deployment_name, "change": plan.summary,
                 "note": "apply_fix re-checks all of this against the live cluster"}
 
