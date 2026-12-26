@@ -1,0 +1,100 @@
+# Pushes to ntfy when an agent has not finished a loop for 10 minutes, and when it is back
+# (agents/watchdog.py). It has no Kubernetes rights and can only reach the agents and ntfy,
+# so a problem with the Kubernetes API does not stop it.
+#
+# It does not carry the label app.kubernetes.io/part-of: aiops-v2: that would open the
+# Kubernetes API to it (30-networkpolicy.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-watchdog
+  namespace: aiops-system
+  labels:
+    app: aiops-watchdog
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: aiops-watchdog
+  template:
+    metadata:
+      labels:
+        app: aiops-watchdog
+    spec:
+      priorityClassName: homelab-platform
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: watchdog
+          image: aiops-v2:local
+          imagePullPolicy: Never
+          command: ["python", "-m", "agents.watchdog"]
+          env:
+            - name: AIOPS_WATCHDOG_NTFY
+              value: "http://ntfy.travel.svc.cluster.local/aiops-approvals"
+            - name: AIOPS_WATCHDOG_DOWN_SECONDS
+              value: "600"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 5m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 96Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: watchdog-out
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels:
+      app: aiops-watchdog
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/part-of: aiops-v2}
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: travel}
+          podSelector:
+            matchLabels: {app: ntfy}
+      ports:
+        - {protocol: TCP, port: 80}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-http-in-watchdog
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: aiops-v2
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: aiops-watchdog}
+      ports:
+        - {protocol: TCP, port: 8080}

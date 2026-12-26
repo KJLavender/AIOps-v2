@@ -171,6 +171,14 @@ LLM 會替自己的答案報一個信心分數，評審也會打三項分數。�
 - Grafana 儀表板「AIOps v2 (multi-agent)」放在 [`deploy/50-dashboard.yaml`](deploy/50-dashboard.yaml)。內容有未解決的 incident、處理結果、被拒絕的提案、Lesson、agent 健康狀態、評審與過濾器的次數、決策紀錄，以及從 Loki 來的各 agent log。
 - monitor 提供唯讀的 console（`/` 和 `/api/state`），列出每個 incident 的修復歷史和背後的評估。
 
+### agent 自己停擺的時候
+
+[`deploy/60-watchdog.yaml`](deploy/60-watchdog.yaml) 會多跑一個很小的 pod。有 agent 超過 10 分鐘沒有做完一輪工作時，它會用 ntfy 推送通知；一直沒恢復的話每天再推一次，恢復後也會推一次。
+
+它看的是每個 agent 上次做完一輪的時間，不是 `/healthz`。連不上 Kubernetes API 的 agent 每隔幾分鐘就會被重啟，而且剛啟動時看起來都是健康的。watchdog 沒有任何 Kubernetes 權限，也不會呼叫 API，所以同樣的問題不會讓它跟著停擺。它跑在同一台電腦上，所以整台電腦或 ntfy 掛掉時，它沒辦法通知你。
+
+2026-12-27 在 kind 叢集上測過，做法是擋掉 agent 連到 API 的路。過程中四個 agent 都重啟過，也一度顯示為正常。10 分鐘後收到通知，解除阻擋 30 秒後收到恢復通知。
+
 ## 部署
 
 這份設定假設你有 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的 home lab：k3s、Ollama、kube-prometheus-stack、Loki 和 Alloy、Traefik，以及一個 `homelab-platform` PriorityClass。硬性需求其實少一些：一個會執行 NetworkPolicy 的 Kubernetes 叢集、`kubectl` 權限，以及一個 Ollama 位址。
@@ -191,6 +199,7 @@ kubectl apply -f deploy/00-namespace.yaml
 kubectl apply -f deploy/10-rbac.yaml -f deploy/30-networkpolicy.yaml
 kubectl apply -f deploy/20-agents.yaml -f deploy/40-eval-cronjob.yaml
 kubectl apply -f deploy/50-dashboard.yaml        # 選用，需要 Grafana sidecar
+kubectl apply -f deploy/60-watchdog.yaml         # 選用，先把裡面的 ntfy topic 改成自己的
 ```
 
 如果 v1 也在跑，請先把它縮到 0，避免兩個 agent 同時修同一個 pod：`kubectl -n aiops-demo scale deploy/aiops-agent --replicas=0`。
@@ -233,12 +242,14 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | 無 | diagnose | 推播核可請求的 ntfy topic 網址；手機按鈕要連的 console 位址 |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | Outcome 保留幾天 |
 | `AIOPS_HANDOFF` | 無 | diagnose、MCP server | 設成 `kagent` 時，規則和 Lesson 修不了的會交給 kagent 對話 |
+| `AIOPS_WATCHDOG_NTFY` | 無 | watchdog | 「agent 停擺」通知要送到的 ntfy topic 網址 |
+| `AIOPS_WATCHDOG_DOWN_SECONDS` / `AIOPS_WATCHDOG_REPEAT_SECONDS` | `600` / `86400` | watchdog | 多久沒做完一輪算停擺；多久再推一次（秒） |
 
 ## 測試
 
 ```bash
 pip install pytest
-pytest -q                                   # 154 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 162 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 3 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -391,11 +402,12 @@ bash deploy/kagent/up.sh      # 不會用到觸發器，對話由 diagnose 開
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py（人工核可）  outcomes.py（分數與實際結果）
              fixer.py + mcp_server.py（把修法包成 MCP 工具，給 kagent 用）  trigger.py（自動開 kagent 對話）
+             watchdog.py（agent 停擺時推送通知）
              discuss.py（把 Incident 交給 kagent，必要時收回來）
 aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、guard.py、judge.py、
              websearch.py、evidence.py（擷取與清理）、crd.py（物件儲存）、metrics.py
 crds/        Incident、Remediation、Lesson、Outcome
-deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板
+deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog
              kagent/：在 kind 叢集上的 kagent 實驗（up.sh；70-merged.yaml 是兩邊合在一起）
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ```
@@ -403,7 +415,7 @@ tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ## 限制
 
 - 每個 agent 只跑一個副本，沒有 leader election。靠 phase 讓重啟是安全的，但同一個角色跑兩個副本會互相搶。
-- NetworkPolicy 裡寫了節點的 IP。路由器給 home lab 電腦換了新 IP 後，agent 就連不上 Kubernetes API，一直重啟了大約一個月才被發現，因為 agent 自己掛掉時沒有任何警報。請給節點固定 IP，或在 IP 改變時更新 `deploy/30-networkpolicy.yaml`。
+- NetworkPolicy 裡寫了節點的 IP。路由器給 home lab 電腦換了新 IP 後，agent 就連不上 Kubernetes API，一直重啟了大約一個月才被發現。watchdog 就是在那之後加的。請給節點固定 IP，或在 IP 改變時更新 `deploy/30-networkpolicy.yaml`。
 - agent 用 `kubectl` 輪詢，而不是用 watch。這樣簡單、不需要額外套件，對 home lab 規模夠用。
 - 信心分數和評審分數還沒有校正，正在收集 Outcome 資料，見[關於信心分數和評審分數](#關於信心分數和評審分數)。
 - 核可按鈕只有在 Tailscale 網路裡的裝置才按得到。console 沒有登入機制，不要公開到網路上。

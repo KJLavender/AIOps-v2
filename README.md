@@ -171,6 +171,14 @@ Calibrating the scores (for example with Platt scaling or isotonic regression) n
 - The Grafana dashboard "AIOps v2 (multi-agent)" is in [`deploy/50-dashboard.yaml`](deploy/50-dashboard.yaml). It shows open incidents, outcomes, refusals, lessons, agent health, judge and guard counts, decision records, and each agent's logs from Loki.
 - The monitor serves a read-only console (`/` and `/api/state`) that lists every incident with its remediation history and the evaluation behind it.
 
+### When the agents themselves stop
+
+[`deploy/60-watchdog.yaml`](deploy/60-watchdog.yaml) runs a small extra pod that sends an ntfy push when an agent has not finished a loop for 10 minutes, once a day while it stays down, and once more when it is back.
+
+It looks at when each agent last finished a loop, not at `/healthz`. An agent that can't reach the Kubernetes API is restarted every few minutes and looks healthy right after each start. The watchdog has no Kubernetes rights and never calls the API, so the same problem doesn't stop it. It runs on the same machine, so it can't tell you when the whole machine or ntfy is down.
+
+Tested on 2026-12-27 on the kind cluster by blocking the agents' way to the API. In between, all four restarted and showed as ready again. The push came after 10 minutes, and the one for "back" 30 seconds after the block was removed.
+
 ## Deploy
 
 The setup assumes the home lab from [KJLavender/AIOps](https://github.com/KJLavender/AIOps): k3s, Ollama, kube-prometheus-stack, Loki and Alloy, Traefik, and a `homelab-platform` PriorityClass. The hard requirements are less: a Kubernetes cluster that enforces NetworkPolicy, `kubectl` access, and an Ollama address.
@@ -191,6 +199,7 @@ kubectl apply -f deploy/00-namespace.yaml
 kubectl apply -f deploy/10-rbac.yaml -f deploy/30-networkpolicy.yaml
 kubectl apply -f deploy/20-agents.yaml -f deploy/40-eval-cronjob.yaml
 kubectl apply -f deploy/50-dashboard.yaml        # optional, needs the Grafana sidecar
+kubectl apply -f deploy/60-watchdog.yaml         # optional, set the ntfy topic in it first
 ```
 
 If v1 is also running, scale it down first so two agents do not fix the same pod: `kubectl -n aiops-demo scale deploy/aiops-agent --replicas=0`.
@@ -233,12 +242,14 @@ All agents read the same set of environment variables.
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | none | diagnose | ntfy topic URL for requests; the console address the phone's buttons call |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | How long Outcomes are kept |
 | `AIOPS_HANDOFF` | none | diagnose, MCP server | `kagent`: what rules and Lessons can't fix goes to a kagent chat |
+| `AIOPS_WATCHDOG_NTFY` | none | watchdog | ntfy topic URL for "the agents are down" |
+| `AIOPS_WATCHDOG_DOWN_SECONDS` / `AIOPS_WATCHDOG_REPEAT_SECONDS` | `600` / `86400` | watchdog | No finished loop for this long counts as down; push again this often |
 
 ## Tests
 
 ```bash
 pip install pytest
-pytest -q                                   # 154 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 162 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 3 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -391,11 +402,12 @@ What came up:
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py (human approval)  outcomes.py (scores vs. results)
              fixer.py + mcp_server.py (the fixes as MCP tools, for kagent)  trigger.py (starts kagent chats)
+             watchdog.py (pushes when an agent stops working)
              discuss.py (hands an Incident to kagent and takes it back)
 aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, judge.py,
              websearch.py, evidence.py (capture and cleaning), crd.py (object store), metrics.py
 crds/        Incident, Remediation, Lesson, Outcome
-deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard
+deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog
              kagent/: the kagent experiment on a kind cluster (up.sh; 70-merged.yaml for both together)
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```
@@ -403,7 +415,7 @@ tests/       agent hand-over tests, and the shared-code tests from v1
 ## Limitations
 
 - Each agent runs as a single replica. There is no leader election. Restarts are safe because of the phases, but two replicas of the same role would race each other.
-- The NetworkPolicies contain the node's IP address. When the router gave the home lab PC a new one, the agents could no longer reach the Kubernetes API. They kept restarting for about a month before anyone noticed, because nothing alerts when the agents themselves are down. Give the node a fixed address, or update `deploy/30-networkpolicy.yaml` when it changes.
+- The NetworkPolicies contain the node's IP address. When the router gave the home lab PC a new one, the agents could no longer reach the Kubernetes API. They kept restarting for about a month before anyone noticed. The watchdog was added after that. Give the node a fixed address, or update `deploy/30-networkpolicy.yaml` when it changes.
 - Agents poll with `kubectl` instead of using watches. This is simple and needs no libraries, and is fine for a home lab.
 - The confidence and judge scores are not calibrated yet. Outcomes are being collected for it. See [About the confidence and judge scores](#about-the-confidence-and-judge-scores).
 - The approve buttons work from devices on your Tailscale network. The console has no login, so don't expose it publicly.
