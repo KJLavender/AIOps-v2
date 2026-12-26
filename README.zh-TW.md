@@ -177,7 +177,7 @@ LLM 會替自己的答案報一個信心分數，評審也會打三項分數。�
 
 ```bash
 # 1. 依你的叢集調整檔案
-#    - deploy/30-networkpolicy.yaml：節點 IP（192.168.0.16）和 pod CIDR（10.42.0.0/16）
+#    - deploy/30-networkpolicy.yaml：節點 IP（192.168.0.15）和 pod CIDR（10.42.0.0/16）
 #    - deploy/generate_rbac.py：WATCHED 的 namespace，改完執行：python deploy/generate_rbac.py
 #    - deploy/20-agents.yaml：AIOPS_NAMESPACES、允許清單、Ollama 網址與模型、console 主機名
 
@@ -403,6 +403,7 @@ tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ## 限制
 
 - 每個 agent 只跑一個副本，沒有 leader election。靠 phase 讓重啟是安全的，但同一個角色跑兩個副本會互相搶。
+- NetworkPolicy 裡寫了節點的 IP。路由器給 home lab 電腦換了新 IP 後，agent 就連不上 Kubernetes API，一直重啟了大約一個月才被發現，因為 agent 自己掛掉時沒有任何警報。請給節點固定 IP，或在 IP 改變時更新 `deploy/30-networkpolicy.yaml`。
 - agent 用 `kubectl` 輪詢，而不是用 watch。這樣簡單、不需要額外套件，對 home lab 規模夠用。
 - 信心分數和評審分數還沒有校正，正在收集 Outcome 資料，見[關於信心分數和評審分數](#關於信心分數和評審分數)。
 - 核可按鈕只有在 Tailscale 網路裡的裝置才按得到。console 沒有登入機制，不要公開到網路上。

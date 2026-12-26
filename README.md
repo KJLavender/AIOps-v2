@@ -177,7 +177,7 @@ The setup assumes the home lab from [KJLavender/AIOps](https://github.com/KJLave
 
 ```bash
 # 1. Adapt the files to your cluster
-#    - deploy/30-networkpolicy.yaml: node IP (192.168.0.16) and pod CIDR (10.42.0.0/16)
+#    - deploy/30-networkpolicy.yaml: node IP (192.168.0.15) and pod CIDR (10.42.0.0/16)
 #    - deploy/generate_rbac.py: the WATCHED namespaces, then run: python deploy/generate_rbac.py
 #    - deploy/20-agents.yaml: AIOPS_NAMESPACES, allowlists, Ollama URL and model, console host
 
@@ -403,6 +403,7 @@ tests/       agent hand-over tests, and the shared-code tests from v1
 ## Limitations
 
 - Each agent runs as a single replica. There is no leader election. Restarts are safe because of the phases, but two replicas of the same role would race each other.
+- The NetworkPolicies contain the node's IP address. When the router gave the home lab PC a new one, the agents could no longer reach the Kubernetes API. They kept restarting for about a month before anyone noticed, because nothing alerts when the agents themselves are down. Give the node a fixed address, or update `deploy/30-networkpolicy.yaml` when it changes.
 - Agents poll with `kubectl` instead of using watches. This is simple and needs no libraries, and is fine for a home lab.
 - The confidence and judge scores are not calibrated yet. Outcomes are being collected for it. See [About the confidence and judge scores](#about-the-confidence-and-judge-scores).
 - The approve buttons work from devices on your Tailscale network. The console has no login, so don't expose it publicly.
