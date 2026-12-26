@@ -30,6 +30,7 @@ from aiops.rules.base import RuleContext
 from aiops.websearch import WebSearch, generalize
 
 from . import approval
+from .discuss import Discussions
 
 log = logging.getLogger("agents.diagnose")
 
@@ -64,7 +65,9 @@ class Decider:
         self.judge = judge
         self.rules = RuleEngine()
 
-    def decide(self, spec: dict, lessons: list[dict], history: list[dict]) -> tuple[dict, dict]:
+    def decide(self, spec: dict, lessons: list[dict], history: list[dict],
+               hand_over: bool = False) -> tuple[dict, dict]:
+        """hand_over: don't ask our own LLM for a fix, set trace["handOver"] instead."""
         target = spec["target"]
         issue = PodIssue(target["namespace"], target["pod"], target.get("container") or None,
                          Symptom.from_reason(spec["symptom"]), spec.get("message", ""),
@@ -82,6 +85,9 @@ class Decider:
             lesson = self._lesson(spec, lessons)
             if lesson is not None:
                 diag = lesson
+            elif (hand_over and (diag is None or diag.consult_llm) and self.config.llm_auto_fix
+                  and actions.allowed_for(issue.symptom, "llm")):  # nothing to approve otherwise
+                trace["handOver"] = True
             elif self.config.llm_enabled and (diag is None or diag.consult_llm):
                 # Only reached when the rule was generic (or absent), so the
                 # LLM's more specific answer wins even as a recommendation.
@@ -178,11 +184,14 @@ class Decider:
 
 
 class DiagnoseAgent:
-    def __init__(self, config: Config, store: crd.Store, decider: Decider) -> None:
+    def __init__(self, config: Config, store: crd.Store, decider: Decider,
+                 discussions: Optional[Discussions] = None) -> None:
         self.config = config
         self.store = store
         self.decider = decider
+        self.discussions = discussions  # None: every question goes to our own LLM
         self.pool = ThreadPoolExecutor(max_workers=config.diagnose_workers)
+        self._resumed = False
         self._busy: set[str] = set()
         self._lock = threading.Lock()
         for verdict in ("passed", "rejected"):
@@ -193,21 +202,31 @@ class DiagnoseAgent:
                 METRICS.inc("aiops_remediations_proposed_total", 0, source=src, auto=auto)
 
     def step(self) -> None:
-        for inc in self.store.list("incidents"):
-            name = inc["metadata"]["name"]
-            # "" = created but its status write hasn't landed yet: still ours.
-            if crd.phase(inc) not in (crd.OPEN, ""):
-                continue
-            with self._lock:
-                if name in self._busy:
-                    continue
-                self._busy.add(name)
-            self.pool.submit(self._run, inc)
+        incidents = self.store.list("incidents")
+        for inc in incidents:
+            # "" = created but its status write hasn't landed yet: still ours. On the first
+            # loop, Diagnosing means a restart cut it off (there is one diagnose agent).
+            if crd.phase(inc) in (crd.OPEN, "") or (crd.phase(inc) == crd.DIAGNOSING and not self._resumed):
+                self._submit(inc)
+        self._resumed = True
+        if self.discussions:
+            for inc in self.discussions.step(incidents):  # kagent could not do it
+                self._submit(inc, own_llm=True)
 
-    def _run(self, inc: dict) -> None:
+    def _submit(self, inc: dict, own_llm: bool = False) -> None:
+        name = inc["metadata"]["name"]
+        with self._lock:
+            if name in self._busy:
+                return
+            self._busy.add(name)
+        self.pool.submit(self._run, inc, own_llm)
+
+    def _run(self, inc: dict, own_llm: bool = False) -> None:
         name = inc["metadata"]["name"]
         try:
-            self.handle(inc)
+            self.handle(inc, own_llm)
+        except crd.Conflict:  # apply_fix took the incident while we were falling back
+            log.info("%s moved on by itself, leaving it", name)
         except Exception:
             log.exception("diagnosis failed for %s", name)
             METRICS.inc("aiops_agent_loop_errors_total", agent="diagnose")
@@ -215,10 +234,16 @@ class DiagnoseAgent:
             with self._lock:
                 self._busy.discard(name)
 
-    def handle(self, inc: dict) -> dict:
-        inc = self.store.set_status(inc, crd.DIAGNOSING, "diagnosing")
+    def handle(self, inc: dict, own_llm: bool = False) -> dict:
+        """Decide what to do -> the Remediation, or the Incident when it went to kagent."""
+        inc = self.store.set_status(inc, crd.DIAGNOSING, "kagent could not help, asking our own LLM"
+                                    if own_llm else "diagnosing", if_unchanged=own_llm)
         rem_spec, trace = self.decider.decide(inc["spec"], self.store.list("lessons"),
-                                              self.store.list("remediations"))
+                                              self.store.list("remediations"),
+                                              hand_over=self.discussions is not None and not own_llm)
+        if trace.get("handOver"):
+            log.info("%s: no rule or Lesson fixes this, handing it to kagent", inc["metadata"]["name"])
+            return self.store.set_status(inc, crd.DISCUSSING, "no rule or Lesson fixes this; asking kagent")
         auto = rem_spec["autoApply"]
         token = None
         if auto and approval.needs_approval(self.config, rem_spec["source"]):

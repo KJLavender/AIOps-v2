@@ -54,7 +54,8 @@ spec:
         3. Call check_fix. If it is refused, read the reason. Try a different
            action or parameter only if the evidence supports it; otherwise stop
            and explain what a person should look at.
-        4. Call apply_fix with exactly what check_fix accepted.
+        4. Call apply_fix with exactly what check_fix accepted, and a one-sentence
+           reason: the evidence that this is the cause. A person reads it to decide.
         5. Always end with a short text reply, never with a tool call: one or
            two sentences on what changed and whether it was validated or
            rolled back, or why nothing was changed.

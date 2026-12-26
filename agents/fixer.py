@@ -8,6 +8,12 @@ symptom or slip in a patch of its own. Each apply runs the same gates as the
 v2 pipeline: the action catalog and its limits, the evidence check, the
 readiness-path pre-check, then validation and rollback.
 
+With a store (AIOPS_HANDOFF=kagent) apply_fix changes nothing itself. It writes the
+approved fix as a Remediation; repair applies it, validate checks it, and the
+result comes back here. Only an Incident that diagnose handed to kagent (phase
+Discussing) can be fixed this way, and taking it is a compare-and-swap, so kagent
+and the pipeline never work on the same problem at once.
+
 No `mcp` import here: this module is plain Python and unit-tested on its own.
 """
 from __future__ import annotations
@@ -16,10 +22,11 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from aiops import actions
+from aiops import actions, crd
 from aiops.collector import Collector
 from aiops.config import Config
 from aiops.evidence import collect, redact
@@ -28,6 +35,7 @@ from aiops.kube import KubeClient, KubectlError
 from aiops.models import Diagnosis, DiagnosisSource, PodIssue
 from aiops.validation import Validator
 
+from .diagnose import same_fix
 from .repair import http_status, precheck
 
 log = logging.getLogger("agents.fixer")
@@ -78,17 +86,22 @@ class Target:
     issue: Optional[PodIssue]
     deployment_name: Optional[str]
     deployment: Optional[dict]
+    incident: Optional[dict] = None  # only with a store: the Incident this fix would close
 
 
 class FixTools:
     def __init__(self, config: Config, kube: KubeClient, validator: Optional[Validator] = None,
                  judge: Optional[Judge] = None,
-                 status_of: Callable[[str], Optional[int]] = http_status) -> None:
+                 status_of: Callable[[str], Optional[int]] = http_status,
+                 store: Optional[crd.Store] = None, wait_seconds: float = 540, poll_seconds: float = 3) -> None:
         self.config = config
         self.kube = kube
         self.validator = validator or Validator(kube, config)
         self.judge = judge or Judge(config)
         self.status_of = status_of
+        self.store = store
+        self.wait_seconds = wait_seconds  # below the RemoteMCPServer timeout (600s)
+        self.poll_seconds = poll_seconds
         self.collector = Collector(kube, config)
         self._rolled_back: set[str] = set()  # in memory: forgotten on restart
         self._apply_lock = threading.Lock()  # one change at a time
@@ -124,8 +137,11 @@ class FixTools:
                 "note": "apply_fix re-checks all of this against the live cluster"}
 
     def apply_fix(self, namespace: str, pod: str, action: str,
-                  params: Optional[dict] = None) -> dict[str, Any]:
-        result = self._apply(namespace, pod, action, params)
+                  params: Optional[dict] = None, reason: Optional[str] = None) -> dict[str, Any]:
+        if self.store is not None:
+            result = self._hand_over(namespace, pod, action, params, reason)
+        else:
+            result = self._apply(namespace, pod, action, params)
         if result.get("result") != "refused":
             result["next"] = AFTER_APPLY
         return result
@@ -166,6 +182,80 @@ class FixTools:
             return {"ok": False, "result": "rolled_back" if rc == 0 else "rollback_failed",
                     "change": plan.summary, "detail": check.detail, "rollback": undo}
 
+    # --- through the repair agent ------------------------------------------------
+    def _hand_over(self, namespace: str, pod: str, action: str, params: Optional[dict],
+                   reason: Optional[str]) -> dict[str, Any]:
+        try:
+            if not self.config.auto_fix:
+                raise Refused("auto-fix is disabled (AIOPS_AUTO_FIX=false)")
+            target, plan, params = self._evaluate(namespace, pod, action, params)
+            incident = self._claim(target, plan)
+        except Refused as exc:
+            return self._refused("apply", namespace, pod, exc, action=action)
+        name = incident["metadata"]["name"]
+        discussion = (incident.get("status") or {}).get("discussion") or {}
+        why = redact(str(reason or "")).strip()[:300]
+        try:
+            self.store.create("Remediation", {
+                "incident": incident["spec"].get("key", ""),
+                "symptom": target.issue.symptom.value,
+                "target": {"namespace": namespace, "deployment": target.deployment_name,
+                           "container": target.issue.container or ""},
+                "source": "llm",  # repair applies the narrow LLM catalog, not the one for rules
+                "rootCause": why or "not given by the model",
+                "summary": f"{plan.summary} (kagent)",
+                "action": action, "params": params, "autoApply": True,
+                "evaluation": {"via": "kagent", "conversation": discussion.get("contextId", "")},
+            }, name=name, owner=incident,
+                labels={f"{crd.GROUP}/namespace": namespace, f"{crd.GROUP}/source": "llm"},
+                status={"phase": crd.PROPOSED, "message": f"approved in kagent: {plan.summary}",
+                        "approvedBy": "kagent", "approvedAt": crd.now()})
+        except KubectlError as exc:
+            self.store.set_status(incident, crd.UNRESOLVED, f"could not hand the fix to repair: {exc}")
+            return {"ok": False, "result": "not_applied", "reason": f"could not record the fix: {exc}"[:300]}
+        log.info("%s: %s/%s handed to repair: %s", name, namespace, target.deployment_name, plan.summary)
+        return {**self._wait(name), "change": plan.summary}
+
+    def _incident(self, target: Target) -> dict:
+        """The Incident waiting for exactly this workload and symptom, or Refused."""
+        for inc in self.store.list("incidents"):
+            t = inc["spec"]["target"]
+            if (crd.phase(inc) == crd.DISCUSSING and inc["spec"]["symptom"] == target.issue.symptom.value
+                    and t.get("namespace") == target.namespace and t.get("deployment") == target.deployment_name):
+                return inc
+        raise Refused("no incident of this workload is waiting for a fix from here; "
+                      "the pipeline is already handling it or has closed it")
+
+    def _claim(self, target: Target, plan: actions.ActionPlan) -> dict:
+        """Move the Incident Discussing -> Proposed. Whoever does it first owns the fix."""
+        incident = target.incident
+        for _ in range(3):
+            try:
+                return self.store.set_status(incident, crd.PROPOSED, f"approved in kagent: {plan.summary}",
+                                             if_unchanged=True)
+            except crd.Conflict:  # often just diagnose noting that the conversation waits
+                incident = self._incident(target)
+        raise Refused("the incident keeps changing; try again")
+
+    def _wait(self, name: str) -> dict[str, Any]:
+        deadline = time.monotonic() + self.wait_seconds
+        while time.monotonic() < deadline:
+            rem = self.store.get("remediations", name) or {}
+            phase, status = crd.phase(rem), rem.get("status") or {}
+            message = status.get("message", "")
+            if phase == crd.VALIDATED:
+                return {"ok": True, "result": "validated", "detail": message}
+            if phase == crd.ROLLED_BACK:
+                failed = [h["message"] for h in status.get("history", []) if h["phase"] == crd.FAILED]
+                return {"ok": False, "result": "rolled_back", "detail": failed[-1] if failed else "",
+                        "rollback": message}
+            if phase == crd.REJECTED:
+                applied = any(h["phase"] == crd.APPLIED for h in status.get("history", []))
+                return {"ok": False, "result": "rollback_failed" if applied else "not_applied", "reason": message}
+            time.sleep(self.poll_seconds)
+        return {"ok": False, "result": "pending", "reason": "repair or validate has not finished; "
+                f"see `kubectl get remediation {name} -n {self.config.system_namespace}`"}
+
     # --- checks ----------------------------------------------------------------
     def _target(self, namespace: str, pod: str) -> Target:
         if not isinstance(namespace, str) or not _NAMESPACE_RE.match(namespace):
@@ -195,6 +285,8 @@ class FixTools:
             raise Refused("the pod looks healthy; there is nothing to fix")
         if not target.deployment:
             raise Refused("the pod has no owning Deployment to change")
+        if self.store is not None:
+            target.incident = self._incident(target)
         try:
             plan = actions.build_plan(action, params, issue.symptom, target.deployment,
                                       issue.container, self.config, source="llm")
@@ -205,13 +297,20 @@ class FixTools:
                                               evidence["previousLogs"] or evidence["logs"])
         if problem:
             raise Refused(problem)
-        if self._key(namespace, target.deployment_name, action, params) in self._rolled_back:
+        if (self._key(namespace, target.deployment_name, action, params) in self._rolled_back
+                or self._failed_before(target, action, params)):
             raise Refused("this exact fix failed validation and was rolled back before")
         problem = precheck(self.config, self.kube, self.status_of, plan, target.deployment,
                            namespace, issue.container, params)
         if problem:
             raise Refused(problem)
         return target, plan, params
+
+    def _failed_before(self, target: Target, action: str, params: dict) -> bool:
+        where = {"namespace": target.namespace, "deployment": target.deployment_name}
+        return self.store is not None and any(
+            crd.phase(r) in (crd.ROLLED_BACK, crd.FAILED) and same_fix(r, where, action, params)
+            for r in self.store.list("remediations"))
 
     @staticmethod
     def _key(namespace: str, deployment: Optional[str], action: str, params: Optional[dict]) -> str:

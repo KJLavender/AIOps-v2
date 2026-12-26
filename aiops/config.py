@@ -107,6 +107,9 @@ class Config:
     approval_ntfy_url: str = ""  # e.g. http://ntfy.travel.svc.cluster.local/aiops-approvals
     console_url: str = ""  # how the phone reaches the monitor console (approve buttons)
     outcome_retention_days: int = 365  # decision outcomes outlive their Incidents
+    # "kagent": what rules and Lessons can't fix goes to a kagent conversation instead
+    # of our own LLM call, and the MCP server hands approved fixes to the repair agent.
+    handoff: str = ""
 
     # --- Dashboard ---
     dashboard_host: str = "127.0.0.1"  # use 0.0.0.0 in-cluster
@@ -169,6 +172,7 @@ class Config:
             approval_ntfy_url=os.getenv("AIOPS_APPROVAL_NTFY", ""),
             console_url=os.getenv("AIOPS_CONSOLE_URL", "").rstrip("/"),
             outcome_retention_days=_env_int("AIOPS_OUTCOME_RETENTION_DAYS", 365),
+            handoff=os.getenv("AIOPS_HANDOFF", "").strip().lower(),
             dashboard_host=os.getenv("AIOPS_DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=_env_int("AIOPS_DASHBOARD_PORT", 8080),
         )

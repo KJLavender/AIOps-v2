@@ -31,8 +31,9 @@ API_VERSION = f"{GROUP}/{VERSION}"
 
 # Incident phases
 OPEN, DIAGNOSING, PROPOSED, REMEDIATING = "Open", "Diagnosing", "Proposed", "Remediating"
+DISCUSSING = "Discussing"  # handed to a kagent conversation (AIOPS_HANDOFF=kagent)
 RESOLVED, UNRESOLVED = "Resolved", "Unresolved"
-ACTIVE_INCIDENT = {OPEN, DIAGNOSING, PROPOSED, REMEDIATING}
+ACTIVE_INCIDENT = {OPEN, DIAGNOSING, DISCUSSING, PROPOSED, REMEDIATING}
 
 # Remediation phases (PROPOSED shared)
 RECOMMENDED, REJECTED, APPLYING, APPLIED = "Recommended", "Rejected", "Applying", "Applied"
@@ -41,6 +42,10 @@ VALIDATED, FAILED, ROLLED_BACK = "Validated", "Failed", "RolledBack"
 FINISHED_REMEDIATION = {RECOMMENDED, REJECTED, VALIDATED, ROLLED_BACK}
 
 _HISTORY_LIMIT = 20
+
+
+class Conflict(KubectlError):
+    """Someone else changed the object since it was read."""
 
 
 def now() -> str:
@@ -110,19 +115,29 @@ class Store:
         if rc != 0:
             raise KubectlError(err.strip() or out.strip())
 
-    def set_status(self, obj: dict, new_phase: str, message: str = "", **fields) -> dict:
-        """Move obj to new_phase, keeping an audit trail in status.history."""
+    def set_status(self, obj: dict, new_phase: str, message: str = "", *, if_unchanged: bool = False,
+                   **fields) -> dict:
+        """Move obj to new_phase, keeping an audit trail in status.history.
+
+        if_unchanged: raise Conflict when obj is no longer the latest version. Needed
+        where two agents may move the same object, so that exactly one of them wins.
+        """
         status = dict(obj.get("status") or {})
         history = list(status.get("history") or [])
         history.append({"time": now(), "phase": new_phase, "message": message[:300]})
         status.update(fields, phase=new_phase, message=message[:500], updatedAt=now(),
                       history=history[-_HISTORY_LIMIT:])
+        body: dict[str, Any] = {"status": status}
+        if if_unchanged:
+            body["metadata"] = {"resourceVersion": obj["metadata"]["resourceVersion"]}
         plural = obj["kind"].lower() + "s"
         rc, out, err = self.kube.run([
             "patch", f"{plural}.{GROUP}", obj["metadata"]["name"], "-n", self.namespace,
-            "--subresource=status", "--type=merge", "-p", json.dumps({"status": status}),
+            "--subresource=status", "--type=merge", "-p", json.dumps(body),
             "-o", "json"])
         if rc != 0:
+            if if_unchanged and "(Conflict)" in err:
+                raise Conflict(err.strip())
             raise KubectlError(err.strip() or out.strip())
         return json.loads(out)
 

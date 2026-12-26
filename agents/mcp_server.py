@@ -24,6 +24,7 @@ import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
+from aiops import crd
 from aiops.config import Config
 from aiops.kube import KubeClient
 
@@ -55,12 +56,13 @@ def build(tools: FixTools) -> MCPServer:
 
     @server.tool()
     async def apply_fix(namespace: str, pod: str, action: str,
-                        params: Optional[dict[str, str]] = None) -> dict[str, Any]:
+                        params: Optional[dict[str, str]] = None, reason: Optional[str] = None) -> dict[str, Any]:
         """Change the cluster. Re-check the fix against the live Deployment, patch it,
         wait until the pods are Running, Ready and stable, and roll back if not.
+        `reason`: one sentence for the person approving - the evidence that this is the cause.
         Can take several minutes. `result` is validated, rolled_back, refused,
-        dry_run, patch_failed or rollback_failed."""
-        return await anyio.to_thread.run_sync(tools.apply_fix, namespace, pod, action, params)
+        not_applied, pending, dry_run, patch_failed or rollback_failed."""
+        return await anyio.to_thread.run_sync(tools.apply_fix, namespace, pod, action, params, reason)
 
     return server
 
@@ -69,7 +71,11 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, datefmt="%H:%M:%S",
                         format="%(asctime)s %(levelname)-7s mcp: %(message)s")
     config = Config.from_env()
-    server = build(FixTools(config, KubeClient(config)))
+    kube = KubeClient(config)
+    # AIOPS_HANDOFF=kagent: approved fixes go to the repair agent through a Remediation,
+    # and this server needs no permission to change a Deployment.
+    store = crd.Store(kube, config.system_namespace) if config.handoff == "kagent" else None
+    server = build(FixTools(config, kube, store=store))
     hosts = [h.strip() for h in os.getenv("AIOPS_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
     security = TransportSecuritySettings(allowed_hosts=hosts, validate_origin=False) if hosts else None
     server.run(transport="streamable-http", host=os.getenv("AIOPS_MCP_HOST", "0.0.0.0"),

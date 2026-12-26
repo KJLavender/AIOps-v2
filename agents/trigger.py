@@ -182,7 +182,7 @@ def last_reply(task: dict) -> str:
     return ""
 
 
-def _readable(args: dict) -> dict:
+def readable(args: dict) -> dict:
     """The model often passes params as a JSON string; show it as an object in a notification."""
     params = args.get("params")
     if isinstance(params, str):
@@ -198,7 +198,7 @@ def ntfy_notify(config: Config, settings: TriggerSettings, job: Job, tools: list
     if not config.approval_ntfy_url:
         return False
     base, _, topic = config.approval_ntfy_url.rstrip("/").rpartition("/")
-    lines = [f"{t.get('name')} {json.dumps(_readable(t.get('args') or {}), ensure_ascii=False)}"[:300]
+    lines = [f"{t.get('name')} {json.dumps(readable(t.get('args') or {}), ensure_ascii=False)}"[:300]
              for t in tools]
     lines.append("Approve or reject in the kagent conversation.")
     body: dict[str, Any] = {"topic": topic, "title": f"🔧 aiops-fixer is waiting: {job.namespace}/{job.workload}",

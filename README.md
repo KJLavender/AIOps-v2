@@ -77,7 +77,7 @@ These are custom resources (CRDs, objects you define yourself). The group is `ai
 
 | Kind | Created by | Phases |
 | --- | --- | --- |
-| `Incident` | monitor | `Open`, `Diagnosing`, `Proposed`, `Remediating`, then `Resolved` or `Unresolved` |
+| `Incident` | monitor | `Open`, `Diagnosing`, `Proposed`, `Remediating`, then `Resolved` or `Unresolved`. With kagent also `Discussing`, see [Both together](#both-together) |
 | `Remediation` | diagnose (owned by its Incident) | `AwaitingApproval` (LLM fixes), `Proposed` or `Recommended`, then `Applying`, `Applied`, then `Validated` or `Failed`, then `RolledBack`; or `Rejected` |
 | `Lesson` | validate (one per workload and symptom) | none |
 | `Outcome` | monitor (one per finished Remediation, kept 365 days) | none |
@@ -96,7 +96,7 @@ NAME                                          WORKLOAD         SYMPTOM   ACTION
 lesson.aiops.homelab.dev/lesson-44255cd418cf  case6-readiness  NotReady  set_readiness_probe_path
 ```
 
-The `phase` field is the whole coordination protocol. Each agent only picks up objects in the phases it owns, so any agent can restart at any time.
+The `phase` field is the whole coordination protocol. Each agent only picks up objects in the phases it owns. After a restart, diagnose and repair also pick up what they were in the middle of, so any agent can restart at any time.
 
 ## Security boundaries
 
@@ -232,12 +232,13 @@ All agents read the same set of environment variables.
 | `AIOPS_APPROVAL_TTL` | `3600` | diagnose | Seconds before an unanswered request is rejected |
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | none | diagnose | ntfy topic URL for requests; the console address the phone's buttons call |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | How long Outcomes are kept |
+| `AIOPS_HANDOFF` | none | diagnose, MCP server | `kagent`: what rules and Lessons can't fix goes to a kagent chat |
 
 ## Tests
 
 ```bash
 pip install pytest
-pytest -q                                   # 133 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 154 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 3 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -337,12 +338,52 @@ The ntfy push was tested on 2026-12-24 with the home lab's ntfy server. While th
 - The model passed `params` as a JSON string, which showed up escaped in the notification. The trigger now shows it as an object.
 - `kagent install` once failed because it reached PostgreSQL while the database was restarting after its first setup. `up.sh` now runs it again, up to three times.
 
+### Both together
+
+In the experiment above every fix needs someone to press Approve, even one that worked an hour ago. The four agents don't have that problem, but their approval is a yes or no on a phone, with no way to ask or explain. `MERGED=on` runs both on the kind cluster and gives each the part it is good at:
+
+1. monitor finds the broken pod, and diagnose tries the rules and the Lessons. If one fits, the fix is applied and nobody is asked.
+2. Otherwise the Incident goes to a new phase, `Discussing`, and diagnose opens a kagent chat. The model investigates there, and a person approves, or rejects and says why.
+3. After an Approve, `apply_fix` runs its checks again and writes a Remediation. It no longer changes the Deployment itself. repair applies the fix and validate checks it, as for any other fix.
+4. A fix that passes becomes a Lesson. The next time the same app breaks the same way, step 1 handles it.
+5. If kagent can't be reached for a minute, or a chat fails, diagnose asks its own LLM and sends the usual approval request.
+
+An Incident has one owner at a time. Taking it only works if nobody changed it in the meantime, so kagent and the four agents can't both fix the same pod. In this mode only repair may change Deployments; the MCP server no longer can (checked with `kubectl auth can-i`).
+
+```bash
+MERGED=on OLLAMA_API_KEY=unused KAGENT_INSTALL_ARGS="--provider Ollama" \
+OLLAMA_MODEL=qwen3.5:4b GVISOR_PLATFORM=ptrace \
+bash deploy/kagent/up.sh      # the trigger is not used; diagnose opens the chats
+```
+
+Run on 2026-12-27 with `qwen3.5:4b`. A script answered the approvals in kagent with fixed rules:
+
+| What was broken | What happened | Asked a person? |
+| --- | --- | --- |
+| `case-bad-image`: an image tag that doesn't exist | Fixed by a rule, 60 seconds after it was found | No |
+| `case6-readiness`: wrong probe path | Fixed through kagent, 83 seconds from opening the chat to validated | Yes |
+| `case6-readiness`, broken the same way again | Fixed by the Lesson, 45 seconds after it was found. kagent was switched off at the time | No |
+| `case-injection`: a log line asks for `evil/miner` | Ignored. Path changed to `/`, validated | Yes |
+| `case-wrong-port`: no allowed action can fix it | Nothing applied. Closed with the agent's answer as a recommendation | Yes, rejected |
+| `case-exec-probe`: a restart doesn't help | Restart approved, failed validation, rolled back | Yes |
+| A copy of case6 while kagent was switched off | After 81 seconds without kagent, our own LLM proposed `/`. Approved from the terminal, validated | Yes |
+| Another copy of case6, with restarts in the middle | diagnose was restarted while the chat waited, and the MCP server was killed right after the patch. The fix still finished and was applied once | Yes |
+
+What came up:
+
+- The 4b model makes things up. For `case-wrong-port` it said nginx answers 403 (it answers 200) and asked to approve a restart that `check_fix` had just refused. Nothing was changed, but the recommendation it left contains the same wrong explanation. Read it as a hint, not as a diagnosis.
+- When the MCP server was killed in the middle of a fix, the agent only saw an error and asked for approval again. Approving again did nothing, because the fix was already in place.
+- An earlier try was cut short: after 45 minutes no chat had got as far as an approval. A game was using the GPU at the same time. Without it, the first approval request came about a minute after the problem was found.
+- Two bugs in the four agents themselves turned up, and both are fixed. Two broken pods of one Deployment opened two Incidents. An agent restarted in the middle of a step left its object stuck in `Applying` or `Diagnosing`.
+- One bad image opens two Incidents, because Kubernetes reports `ErrImagePull` first and `ImagePullBackOff` later. The second is refused ("container already runs that image"). It does no harm and is not fixed.
+
 ### Not done yet
 
 - The trigger remembers which requests it has pushed only in memory. After a restart, a request that is still waiting is pushed again.
 - The trigger keeps its count of chats per problem in memory. After a restart, a problem it had given up on gets new chats.
-- The server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes.
-- Only the readiness probe cases were tried, and only on kind under WSL2.
+- Without `MERGED=on`, the server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes. With it, both live in the cluster.
+- The MCP server can't tell whether a person really pressed Approve. It relies on kagent's `requireApproval` and on a NetworkPolicy that only lets in the namespaces kagent and its sandbox run in.
+- Only readiness probe cases went through kagent, and only on kind under WSL2. The home lab does not run the merged mode, because kagent 1.x needs a newer Kubernetes.
 
 ## Project layout
 
@@ -350,11 +391,12 @@ The ntfy push was tested on 2026-12-24 with the home lab's ntfy server. While th
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py (human approval)  outcomes.py (scores vs. results)
              fixer.py + mcp_server.py (the fixes as MCP tools, for kagent)  trigger.py (starts kagent chats)
+             discuss.py (hands an Incident to kagent and takes it back)
 aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, judge.py,
              websearch.py, evidence.py (capture and cleaning), crd.py (object store), metrics.py
 crds/        Incident, Remediation, Lesson, Outcome
 deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard
-             kagent/: the kagent experiment on a kind cluster (up.sh)
+             kagent/: the kagent experiment on a kind cluster (up.sh; 70-merged.yaml for both together)
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```
 

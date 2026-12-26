@@ -1,0 +1,378 @@
+# The merged setup (MERGED=on in up.sh): the four agents of deploy/20-agents.yaml on the
+# kind cluster, with kagent as the place where people and the model talk.
+#
+#   monitor   finds the broken pod, opens an Incident
+#   diagnose  rules and Lessons first; the rest becomes a kagent conversation
+#   kagent    investigates, proposes, waits for Approve / Reject
+#   MCP       re-checks the approved fix and writes it down as a Remediation
+#   repair    applies it, validate checks it; a success becomes a Lesson
+#
+# Permissions: python deploy/generate_rbac.py aiops-demo (up.sh runs it).
+# up.sh fills in ${KIND_SUBNET}, ${OLLAMA_HOST} and ${OLLAMA_MODEL}.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiops-settings
+  namespace: aiops-system
+data:
+  AIOPS_HANDOFF: "kagent"
+  AIOPS_SYSTEM_NAMESPACE: "aiops-system"
+  AIOPS_ALL_NAMESPACES: "false"
+  AIOPS_NAMESPACES: "aiops-demo"
+  AIOPS_POLL_INTERVAL: "10"
+  AIOPS_NOT_READY_GRACE: "60"
+  AIOPS_INCIDENT_COOLDOWN: "60"        # short, to watch a repeated failure; 600 in the home lab
+  AIOPS_VALIDATION_TIMEOUT: "120"
+  AIOPS_STABILITY: "30"
+  AIOPS_VALIDATION_POLL: "5"
+  AIOPS_IMAGE_FALLBACKS: "nginx=nginx:1.27-alpine"
+  AIOPS_APPROVAL_TTL: "3600"
+  AIOPS_KAGENT_URL: "http://kagent-controller.kagent.svc.cluster.local:8083"
+  AIOPS_KAGENT_AGENT: "kagent/aiops-fixer"
+  AIOPS_KAGENT_UI_URL: "http://127.0.0.1:18080"
+  AIOPS_TRIGGER_MAX_ACTIVE: "2"        # conversations at once
+  # Our own LLM, used when kagent is down or a conversation fails. No web search here.
+  AIOPS_LLM_ENABLED: "true"
+  AIOPS_LLM_AUTO_FIX: "true"
+  AIOPS_LLM_TIMEOUT: "300"
+  AIOPS_OLLAMA_ENDPOINT: "${OLLAMA_HOST}"
+  AIOPS_OLLAMA_MODEL: "${OLLAMA_MODEL}"
+  AIOPS_WEB_SEARCH: "false"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-monitor
+  namespace: aiops-system
+  labels: &labels
+    app: aiops-monitor
+    app.kubernetes.io/part-of: aiops-v2
+    aiops.homelab.dev/agent: monitor
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # exactly one instance per role
+  selector:
+    matchLabels: {app: aiops-monitor}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: aiops-monitor
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: aiops-mcp:local       # same code as aiops-v2, already loaded into kind
+          imagePullPolicy: Never
+          command: ["python", "-m", "agents", "monitor"]
+          envFrom:
+            - configMapRef: {name: aiops-settings}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 192Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-diagnose
+  namespace: aiops-system
+  labels: &labels
+    app: aiops-diagnose
+    app.kubernetes.io/part-of: aiops-v2
+    aiops.homelab.dev/agent: diagnose
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # exactly one instance per role
+  selector:
+    matchLabels: {app: aiops-diagnose}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: aiops-diagnose
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: aiops-mcp:local       # same code as aiops-v2, already loaded into kind
+          imagePullPolicy: Never
+          command: ["python", "-m", "agents", "diagnose"]
+          envFrom:
+            - configMapRef: {name: aiops-settings}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-repair
+  namespace: aiops-system
+  labels: &labels
+    app: aiops-repair
+    app.kubernetes.io/part-of: aiops-v2
+    aiops.homelab.dev/agent: repair
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # exactly one instance per role
+  selector:
+    matchLabels: {app: aiops-repair}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: aiops-repair
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: aiops-mcp:local       # same code as aiops-v2, already loaded into kind
+          imagePullPolicy: Never
+          command: ["python", "-m", "agents", "repair"]
+          envFrom:
+            - configMapRef: {name: aiops-settings}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 10m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 192Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-validate
+  namespace: aiops-system
+  labels: &labels
+    app: aiops-validate
+    app.kubernetes.io/part-of: aiops-v2
+    aiops.homelab.dev/agent: validate
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # exactly one instance per role
+  selector:
+    matchLabels: {app: aiops-validate}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: aiops-validate
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: aiops-mcp:local       # same code as aiops-v2, already loaded into kind
+          imagePullPolicy: Never
+          command: ["python", "-m", "agents", "validate"]
+          envFrom:
+            - configMapRef: {name: aiops-settings}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 10m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 192Mi}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# Network: everyone gets DNS and the Kubernetes API, and nothing comes in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-dns-and-api
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/part-of: aiops-v2}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock: {cidr: 10.96.0.1/32}       # kubernetes Service VIP
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - ipBlock: {cidr: ${KIND_SUBNET}}     # apiserver on the control-plane node
+      ports:
+        - {protocol: TCP, port: 6443}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: diagnose-kagent-and-llm
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {aiops.homelab.dev/agent: diagnose}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kagent}
+      ports:
+        - {protocol: TCP, port: 8083}         # kagent controller: A2A
+    - to:
+        - ipBlock: {cidr: ${KIND_SUBNET}}     # Ollama on the host, for the fallback
+      ports:
+        - {protocol: TCP, port: 11434}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: repair-pod-precheck
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {aiops.homelab.dev/agent: repair}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: aiops-demo}
+---
+# The MCP server in this setup: reads the demo namespace, writes only our own objects.
+# This replaces the Role in 10-mcp-rbac.yaml, which may patch Deployments.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-mcp
+  namespace: aiops-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+rules:
+  - apiGroups: ["aiops.homelab.dev"]
+    resources: ["incidents"]
+    verbs: ["get", "list"]
+  - apiGroups: ["aiops.homelab.dev"]
+    resources: ["remediations"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["aiops.homelab.dev"]
+    resources: ["incidents/status", "remediations/status"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-mcp
+subjects:
+  - kind: ServiceAccount
+    name: aiops-mcp
+    namespace: aiops-system
+---
+# A problem the rules can fix alone: kagent and the person should never hear of it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: case-bad-image
+  namespace: aiops-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: case-bad-image}
+  template:
+    metadata:
+      labels: {app: case-bad-image}
+    spec:
+      containers:
+        - name: app
+          image: nginx:no-such-tag

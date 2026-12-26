@@ -10,7 +10,7 @@ from aiops import actions, crd
 from aiops.evidence import EvidenceKube, container_summary, redact
 from aiops.judge import Judge, Verdict
 from aiops.llm import LLMAnalyzer, NullAnalyzer
-from aiops.models import Diagnosis, DiagnosisSource, Symptom, ValidationResult
+from aiops.models import Diagnosis, DiagnosisSource, PodIssue, Symptom, ValidationResult
 
 
 # --- helpers ---------------------------------------------------------------
@@ -119,6 +119,31 @@ def test_monitor_dedupes_and_respects_cooldown(config, store):
     assert not mon._should_open(inc)  # within cooldown
     inc["status"]["updatedAt"] = "2000-01-01T00:00:00Z"
     assert mon._should_open(inc)
+
+
+def test_two_broken_pods_of_one_deployment_open_one_incident(config, store):
+    # Seen on kind: a hung rollout leaves two broken pods, found in the same scan.
+    kube = type("K", (), {"get_owner_deployment": lambda s, ns, pod: ("web", deployment()),
+                          "pod_logs": lambda s, *a, **k: "", "pod_events": lambda s, *a: ""})()
+    mon = Monitor(config, kube=kube, store=store)
+    mon.collector.scan = lambda: [PodIssue("demo", name, "app", Symptom.NOT_READY, "not ready")
+                                  for name in ("web-1", "web-2")]
+    mon.step()
+    assert len(store.list("incidents")) == 1
+
+
+# --- restarts ------------------------------------------------------------------
+def test_restarted_agents_pick_up_what_was_cut_off(config, store):
+    inc = store.create("Incident", incident_spec(), generate_name="inc-", status={"phase": crd.DIAGNOSING})
+    agent = DiagnoseAgent(config, store, decider(config))
+    agent.pool = type("Now", (), {"submit": lambda s, fn, *a: fn(*a)})()
+    agent.step()
+    rem = store.get("remediations", inc["metadata"]["name"])
+    assert crd.phase(rem) == crd.PROPOSED
+    store.set_status(rem, crd.APPLYING, "cut off here")
+    kube = FakeKube()
+    Repairer(config, kube, store).step()
+    assert crd.phase(store.get("remediations", rem["metadata"]["name"])) == crd.APPLIED and len(kube.patches) == 1
 
 
 # --- diagnose ------------------------------------------------------------------

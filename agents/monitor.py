@@ -53,7 +53,8 @@ class Monitor:
             fp = fingerprint(issue, deployment)
             if not self._should_open(latest.get(key), fp):
                 continue
-            self.open_incident(issue, key, deployment_name, deployment, fp)
+            # Remember it now: another broken pod of the same Deployment may come next in this scan.
+            latest[key] = self.open_incident(issue, key, deployment_name, deployment, fp)
         self.prune(incidents)
         self.bookkeeping()
 

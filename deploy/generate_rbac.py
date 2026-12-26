@@ -1,6 +1,7 @@
 """Generate deploy/10-rbac.yaml: one ServiceAccount per agent, least privilege.
 
     python deploy/generate_rbac.py   (edit WATCHED below, then re-run)
+    python deploy/generate_rbac.py aiops-demo > other-cluster.yaml   (these namespaces only, to stdout)
 
 | agent    | aiops-system (CRDs)                           | watched namespaces            |
 |----------|-----------------------------------------------|-------------------------------|
@@ -10,8 +11,9 @@
 | validate | update Remediations/Incidents, write Lessons   | read Deployments, RS, pods    |
 """
 import os
+import sys
 
-WATCHED = ["aiops-demo", "travel", "github"]
+WATCHED = sys.argv[1:] or ["aiops-demo", "travel", "github"]
 SYSTEM = "aiops-system"
 G = "aiops.homelab.dev"
 
@@ -104,7 +106,11 @@ metadata:
         if agent in WATCHED_RULES:
             docs.append(role(f"aiops-v2-{agent}", ns, WATCHED_RULES[agent], agent))
 
+text = docs[0] + "\n" + "\n---\n".join(docs[1:]) + "\n"
+if sys.argv[1:]:
+    print(text, end="")
+    sys.exit(0)
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "10-rbac.yaml")
 with open(path, "w", encoding="utf-8", newline="\n") as fh:
-    fh.write(docs[0] + "\n" + "\n---\n".join(docs[1:]) + "\n")
+    fh.write(text)
 print("wrote", path)

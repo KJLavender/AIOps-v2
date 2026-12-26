@@ -14,6 +14,8 @@
 # TRIGGER=off skips agents/trigger.py (60-trigger.yaml), which opens a chat
 # for each broken app by itself. APPROVAL_NTFY=http://<ntfy server>/<topic>
 # makes it push a link to the chat when the agent waits for approval.
+# MERGED=on runs the four agents too (70-merged.yaml): rules and Lessons fix what
+# they can, kagent gets the rest, and the trigger is not used.
 #
 # Tear down:  kind delete cluster --name kagent
 set -euo pipefail
@@ -30,7 +32,39 @@ for bin in docker kind kubectl helm kagent; do
   command -v "$bin" >/dev/null || { echo "missing: $bin" >&2; exit 1; }
 done
 
+[ "${MERGED:-}" = "on" ] && TRIGGER=off
+
 step() { printf '\n== %s\n' "$*"; }
+
+# Push a link when the agent waits for approval. The sender's egress is closed,
+# so open it to the ntfy server's address (as resolved now) only.
+allow_ntfy() {   # allow_ntfy <deployment that sends the notifications>
+  [ -n "${APPROVAL_NTFY:-}" ] || return 0
+  local host port ip
+  host="$(sed -E 's#^[a-z]+://([^/:]+).*#\1#' <<<"$APPROVAL_NTFY")"
+  port="$(sed -nE 's#^[a-z]+://[^/:]+:([0-9]+).*#\1#p' <<<"$APPROVAL_NTFY")"
+  [ -n "$port" ] || { [[ "$APPROVAL_NTFY" == https://* ]] && port=443 || port=80; }
+  ip="$(getent ahostsv4 "$host" | awk 'NR==1 {print $1}')"
+  [ -n "$ip" ] || { echo "cannot resolve $host" >&2; exit 1; }
+  echo "ntfy: $APPROVAL_NTFY ($ip:$port)"
+  kubectl -n aiops-system set env "deploy/$1" AIOPS_APPROVAL_NTFY="$APPROVAL_NTFY" >/dev/null
+  kubectl apply -f - <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: $1-ntfy
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {app: $1}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: $ip/32}
+      ports:
+        - {protocol: TCP, port: $port}
+EOF
+}
 
 step "kind cluster $CLUSTER (Kubernetes 1.37, kubeconfig $KUBECONFIG)"
 if ! kind get clusters | grep -qx "$CLUSTER"; then
@@ -86,6 +120,9 @@ KIND_GATEWAY="$(ipv4 Gateway)"
 echo "kind node network: $KIND_SUBNET, gateway $KIND_GATEWAY"
 kubectl apply -f "$HERE/00-namespaces.yaml" -f "$HERE/10-mcp-rbac.yaml" -f "$HERE/20-mcp-server.yaml"
 sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" "$HERE/30-networkpolicy.yaml" | kubectl apply -f -
+# With MERGED=on apply_fix goes through repair; the trailing dash removes the setting.
+if [ "${MERGED:-}" = "on" ]; then HANDOFF="AIOPS_HANDOFF=kagent"; else HANDOFF="AIOPS_HANDOFF-"; fi
+kubectl -n aiops-system set env deploy/aiops-mcp "$HANDOFF" >/dev/null
 kubectl -n aiops-system rollout restart deploy/aiops-mcp >/dev/null   # pick up a rebuilt image
 kubectl -n aiops-system rollout status deploy/aiops-mcp --timeout=120s
 
@@ -96,6 +133,24 @@ step "kagent agent (model $OLLAMA_MODEL at $OLLAMA_HOST)"
 sed -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" \
   "$HERE/40-kagent-agent.yaml" | kubectl apply -f -
 
+AGENTS="deploy/aiops-monitor deploy/aiops-diagnose deploy/aiops-repair deploy/aiops-validate"
+if [ "${MERGED:-}" = "on" ]; then
+  step "the four agents, with kagent for what rules can't fix"
+  kubectl -n aiops-system delete deploy/aiops-trigger --ignore-not-found   # diagnose opens the chats
+  kubectl apply -f crds/
+  python3 deploy/generate_rbac.py aiops-demo | kubectl apply -f -
+  sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" \
+    -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" "$HERE/70-merged.yaml" | kubectl apply -f -
+  allow_ntfy aiops-diagnose
+  # shellcheck disable=SC2086
+  kubectl -n aiops-system rollout restart $AGENTS >/dev/null
+  for d in $AGENTS; do kubectl -n aiops-system rollout status "$d" --timeout=120s; done
+else
+  # Never both: two systems would fix the same pod.
+  # shellcheck disable=SC2086
+  kubectl -n aiops-system delete $AGENTS --ignore-not-found
+fi
+
 step "test cases"
 kubectl apply -f "$HERE/50-test-cases.yaml"
 
@@ -103,33 +158,7 @@ if [ "${TRIGGER:-on}" != "off" ]; then
   # Starts a conversation for each broken app by itself; TRIGGER=off to chat by hand only.
   step "trigger"
   sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" "$HERE/60-trigger.yaml" | kubectl apply -f -
-  if [ -n "${APPROVAL_NTFY:-}" ]; then
-    # Push a link when the agent waits for approval. The trigger's egress is
-    # closed, so open it to the ntfy server's address (as resolved now) only.
-    NTFY_HOST="$(sed -E 's#^[a-z]+://([^/:]+).*#\1#' <<<"$APPROVAL_NTFY")"
-    NTFY_PORT="$(sed -nE 's#^[a-z]+://[^/:]+:([0-9]+).*#\1#p' <<<"$APPROVAL_NTFY")"
-    [ -n "$NTFY_PORT" ] || { [[ "$APPROVAL_NTFY" == https://* ]] && NTFY_PORT=443 || NTFY_PORT=80; }
-    NTFY_IP="$(getent ahostsv4 "$NTFY_HOST" | awk 'NR==1 {print $1}')"
-    [ -n "$NTFY_IP" ] || { echo "cannot resolve $NTFY_HOST" >&2; exit 1; }
-    echo "ntfy: $APPROVAL_NTFY ($NTFY_IP:$NTFY_PORT)"
-    kubectl -n aiops-system set env deploy/aiops-trigger AIOPS_APPROVAL_NTFY="$APPROVAL_NTFY" >/dev/null
-    kubectl apply -f - <<EOF
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: aiops-trigger-ntfy
-  namespace: aiops-system
-spec:
-  podSelector:
-    matchLabels: {app: aiops-trigger}
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - ipBlock: {cidr: $NTFY_IP/32}
-      ports:
-        - {protocol: TCP, port: $NTFY_PORT}
-EOF
-  fi
+  allow_ntfy aiops-trigger
   kubectl -n aiops-system rollout restart deploy/aiops-trigger >/dev/null
   kubectl -n aiops-system rollout status deploy/aiops-trigger --timeout=120s
 fi
@@ -142,6 +171,7 @@ Done. Next:
   kubectl -n aiops-demo get pods                              # wait ~1 min until they are NotReady
   kubectl -n kagent port-forward svc/kagent-ui 18080:8080 &   # then open http://127.0.0.1:18080
   kubectl -n aiops-system logs -f deploy/aiops-trigger        # conversations the trigger starts
+  kubectl -n aiops-system get incidents,remediations,lessons  # MERGED=on: every problem and its fix
 In the UI, approve or reject what aiops-fixer asks for, or start a chat yourself:
     "Pod <name> in aiops-demo is not ready. Fix it."
 EOF

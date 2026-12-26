@@ -65,12 +65,21 @@ class Repairer:
         self.kube = kube
         self.store = store
         self.http_status = http_status
+        self._resumed = False
         for p in ("applied", "rejected", "rolled_back"):  # start at 0 so increase() sees the first
             for src in ("rule", "kb", "llm"):
                 METRICS.inc("aiops_remediations_total", 0, phase=p, source=src)
 
     def step(self) -> None:
         remediations = self.store.list("remediations")
+        if not self._resumed:
+            # There is one repair agent, so anything still Applying was cut off by a restart.
+            # If its patch did go in, the catalog refuses the second try ("already uses that path").
+            for i, rem in enumerate(remediations):
+                if crd.phase(rem) == crd.APPLYING:
+                    log.info("%s was cut off by a restart, trying again", rem["metadata"]["name"])
+                    remediations[i] = self.store.set_status(rem, crd.PROPOSED, "repair restarted, trying again")
+            self._resumed = True
         for rem in remediations:
             if crd.phase(rem) == crd.PROPOSED and rem["spec"].get("autoApply"):
                 self.apply(rem, remediations)

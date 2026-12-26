@@ -31,6 +31,7 @@ class FakeStore:
         obj = {"kind": kind, "metadata": {"name": name, "uid": f"uid-{name}", "labels": labels or {},
                                           "creationTimestamp": crd.now()},
                "spec": copy.deepcopy(spec), "status": {}}
+        obj["metadata"]["resourceVersion"] = str(next(self._seq))
         self.objs[plural][name] = obj
         if status:
             status = dict(status)
@@ -43,9 +44,12 @@ class FakeStore:
                                                               "creationTimestamp": crd.now()},
                                    "spec": copy.deepcopy(spec)}
 
-    def set_status(self, obj, new_phase, message="", **fields):
+    def set_status(self, obj, new_phase, message="", *, if_unchanged=False, **fields):
         plural = obj["kind"].lower() + "s"
         stored = self.objs[plural][obj["metadata"]["name"]]
+        if if_unchanged and stored["metadata"]["resourceVersion"] != obj["metadata"]["resourceVersion"]:
+            raise crd.Conflict("changed")
+        stored["metadata"]["resourceVersion"] = str(next(self._seq))
         status = dict(stored.get("status") or {})
         history = list(status.get("history") or []) + [{"time": crd.now(), "phase": new_phase, "message": message}]
         status.update(fields, phase=new_phase, message=message, updatedAt=crd.now(), history=history)

@@ -35,8 +35,10 @@ def main(argv: list[str]) -> int:
         routes, post = console_routes(store), approval_post(store)
     elif name == "diagnose":
         from .diagnose import Decider, DiagnoseAgent
+        from .discuss import Discussions
         llm = OllamaAnalyzer(config) if config.llm_enabled else NullAnalyzer()
-        agent = DiagnoseAgent(config, store, Decider(config, llm, WebSearch(config), Judge(config)))
+        agent = DiagnoseAgent(config, store, Decider(config, llm, WebSearch(config), Judge(config)),
+                              Discussions.from_env(config, store) if config.handoff == "kagent" else None)
     elif name == "repair":
         from .repair import Repairer
         agent = Repairer(config, kube, store)

@@ -22,8 +22,8 @@ class RecordingTools:
         self.calls.append(("check_fix", namespace, pod, action, params))
         return {"ok": False, "result": "refused", "reason": "nope"}
 
-    def apply_fix(self, namespace, pod, action, params=None):
-        self.calls.append(("apply_fix", namespace, pod, action, params))
+    def apply_fix(self, namespace, pod, action, params=None, reason=None):
+        self.calls.append(("apply_fix", namespace, pod, action, params, reason))
         return {"ok": True, "result": "validated", "change": "x"}
 
 
@@ -40,7 +40,7 @@ def test_exposes_exactly_three_tools():
 def test_apply_fix_schema_has_no_symptom_or_patch_argument():
     server = build(RecordingTools())
     tool = next(t for t in run(server.list_tools) if t.name == "apply_fix")
-    assert set(tool.input_schema["properties"]) == {"namespace", "pod", "action", "params"}
+    assert set(tool.input_schema["properties"]) == {"namespace", "pod", "action", "params", "reason"}
     assert set(tool.input_schema["required"]) == {"namespace", "pod", "action"}
 
 
@@ -49,8 +49,8 @@ def test_calls_reach_fix_tools_and_return_structured_results():
     server = build(tools)
     result = run(server.call_tool, "apply_fix",
                  {"namespace": "demo", "pod": "web-abc", "action": "set_readiness_probe_path",
-                  "params": {"path": "/"}})
-    assert tools.calls == [("apply_fix", "demo", "web-abc", "set_readiness_probe_path", {"path": "/"})]
+                  "params": {"path": "/"}, "reason": "404 on /healthz"})
+    assert tools.calls == [("apply_fix", "demo", "web-abc", "set_readiness_probe_path", {"path": "/"}, "404 on /healthz")]
     assert not result.is_error
     assert result.structured_content == {"ok": True, "result": "validated", "change": "x"}
 
