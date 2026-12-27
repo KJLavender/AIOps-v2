@@ -1,4 +1,5 @@
-# The MCP server: inspect_workload, check_fix, apply_fix at
+# The MCP server: inspect_workload, check_fix, apply_fix (and with AIOPS_HANDOFF=kagent
+# list_incidents, get_incident, list_lessons) at
 # http://aiops-mcp.aiops-system.svc.cluster.local:8000/mcp
 apiVersion: apps/v1
 kind: Deployment
@@ -47,6 +48,9 @@ spec:
               value: "5"
             - name: AIOPS_NOT_READY_GRACE
               value: "60"
+            # Times in list_incidents. POSIX form, because the image has no tzdata: UTC+8.
+            - name: TZ
+              value: "CST-8"
           ports:
             - name: mcp
               containerPort: 8000

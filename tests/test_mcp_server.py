@@ -1,4 +1,4 @@
-"""The MCP wiring: three tools, arguments passed through, results returned as data.
+"""The MCP wiring: the tools, arguments passed through, results returned as data.
 
 Skipped unless the `mcp` package is installed (pip install -r requirements-mcp.txt).
 """
@@ -35,6 +35,18 @@ def test_exposes_exactly_three_tools():
     server = build(RecordingTools())
     names = {t.name for t in run(server.list_tools)}
     assert names == {"inspect_workload", "check_fix", "apply_fix"}
+
+
+def test_record_tools_only_with_a_store_and_calls_reach_them():
+    class Records:
+        def list_incidents(self, hours=24): return {"ok": True, "hours": hours}
+        def get_incident(self, name): return {"ok": True, "incident": name}
+        def list_lessons(self): return {"ok": True, "lessons": []}
+    server = build(RecordingTools(), Records())
+    assert {t.name for t in run(server.list_tools)} == {"inspect_workload", "check_fix", "apply_fix",
+                                                        "list_incidents", "get_incident", "list_lessons"}
+    assert run(server.call_tool, "list_incidents", {}).structured_content == {"ok": True, "hours": 24}
+    assert run(server.call_tool, "get_incident", {"name": "inc-1"}).structured_content["incident"] == "inc-1"
 
 
 def test_apply_fix_schema_has_no_symptom_or_patch_argument():

@@ -285,7 +285,7 @@ The model only names a namespace, a pod, an action and its parameters. The serve
 
 ### Run it
 
-kagent 1.x needs Kubernetes 1.37, newer than the home lab's k3s, so `deploy/kagent/up.sh` builds a separate kind cluster (Kubernetes running inside Docker). It uses its own kubeconfig file, so it can't touch the home lab. It installs kagent, the MCP server, an agent called `aiops-fixer` and four broken apps.
+kagent 1.x needs Kubernetes 1.37. `deploy/kagent/up.sh` builds a separate kind cluster (Kubernetes running inside Docker), so the experiment stays away from the home lab. It uses its own kubeconfig file, so it can't touch the home lab. It installs kagent, the MCP server, an agent called `aiops-fixer` and four broken apps.
 
 ```bash
 # In WSL, from the repo root. Needs docker, kind, kubectl, helm 3 and the kagent CLI.
@@ -388,27 +388,46 @@ What came up:
 - Two bugs in the four agents themselves turned up, and both are fixed. Two broken pods of one Deployment opened two Incidents. An agent restarted in the middle of a step left its object stuck in `Applying` or `Diagnosing`.
 - One bad image opens two Incidents, because Kubernetes reports `ErrImagePull` first and `ImagePullBackOff` later. The second is refused ("container already runs that image"). It does no harm and is not fixed.
 
+### Asking what happened
+
+The fixes made by rules and Lessons never showed up in kagent, because they don't need it. `MERGED=on` now also installs a second agent, `aiops-helper`, that people can ask: "What broke in the last 24 hours, and how was it fixed?" It can't change anything. It has two sets of tools:
+
+| From | Tools | What they answer |
+| --- | --- | --- |
+| Our MCP server | `list_incidents`, `get_incident`, `list_lessons`, `inspect_workload` | What broke, how it ended, whether a person was asked, what will be fixed without asking next time |
+| kagent's own tools | `k8s_get_resources`, `k8s_get_events`, `k8s_get_pod_logs` | What is running now, events, logs |
+
+kagent's built-in tool server runs as cluster-admin and includes a `shell` tool. So [`80-helper.yaml`](deploy/kagent/80-helper.yaml) starts a second copy with `--read-only` and an account that can only read pods, logs, events, Services and Deployments in `aiops-demo`. Read-only alone is not enough: in a test, the built-in read-only tools printed the content of a Secret.
+
+kagent can also run an agent on a schedule. To get a daily report, open Schedules in the kagent UI, choose `aiops-helper`, a time, and a question. Each run opens a new conversation. This doesn't replace the monitor agent, which looks every few seconds without an LLM. kagent has no resource type for schedules in this version, so `up.sh` can't create one.
+
+Tried on 2026-12-28 with `qwen3.5:4b`. The numbers it gave for the last 1, 3 and 48 hours matched the Incidents. It refused to delete a Deployment, and it could not read a Secret. An answer took 5 to 30 seconds once the model was loaded. What to watch out for:
+
+- Before the tool description said how to choose the period, it once answered a question about the last hour with the numbers of the last two days. The answer now starts with the period, so check that first.
+- The small model sometimes misspells a word, and it answered an English question in Chinese.
+- kagent's log tool does not remove passwords from logs the way `inspect_workload` does, and a Deployment's YAML shows the env values written in it.
+
 ### Not done yet
 
 - The trigger remembers which requests it has pushed only in memory. After a restart, a request that is still waiting is pushed again.
 - The trigger keeps its count of chats per problem in memory. After a restart, a problem it had given up on gets new chats.
 - Without `MERGED=on`, the server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes. With it, both live in the cluster.
 - The MCP server can't tell whether a person really pressed Approve. It relies on kagent's `requireApproval` and on a NetworkPolicy that only lets in the namespaces kagent and its sandbox run in.
-- Only readiness probe cases went through kagent, and only on kind under WSL2. The home lab does not run the merged mode, because kagent 1.x needs a newer Kubernetes.
+- Only readiness probe cases went through kagent, and only on kind under WSL2. The home lab does not run the merged mode yet. Its Kubernetes is new enough since 2026-12-28 (1.37, which kagent 1.x needs).
 
 ## Project layout
 
 ```
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py (human approval)  outcomes.py (scores vs. results)
-             fixer.py + mcp_server.py (the fixes as MCP tools, for kagent)  trigger.py (starts kagent chats)
+             fixer.py + records.py + mcp_server.py (fixes and history as MCP tools, for kagent)  trigger.py (starts kagent chats)
              watchdog.py (pushes when an agent stops working)
              discuss.py (hands an Incident to kagent and takes it back)
 aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, judge.py,
              websearch.py, evidence.py (capture and cleaning), crd.py (object store), metrics.py
 crds/        Incident, Remediation, Lesson, Outcome
 deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog
-             kagent/: the kagent experiment on a kind cluster (up.sh; 70-merged.yaml for both together)
+             kagent/: the kagent experiment on a kind cluster (up.sh; 70-merged.yaml for both together, 80-helper.yaml for questions)
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```
 

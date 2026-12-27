@@ -142,6 +142,7 @@ if [ "${MERGED:-}" = "on" ]; then
   sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" \
     -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" "$HERE/70-merged.yaml" | kubectl apply -f -
   allow_ntfy aiops-diagnose
+  kubectl apply -f "$HERE/80-helper.yaml"      # aiops-helper: answers questions, changes nothing
   # shellcheck disable=SC2086
   kubectl -n aiops-system rollout restart $AGENTS >/dev/null
   for d in $AGENTS; do kubectl -n aiops-system rollout status "$d" --timeout=120s; done
@@ -174,4 +175,6 @@ Done. Next:
   kubectl -n aiops-system get incidents,remediations,lessons  # MERGED=on: every problem and its fix
 In the UI, approve or reject what aiops-fixer asks for, or start a chat yourself:
     "Pod <name> in aiops-demo is not ready. Fix it."
+With MERGED=on, ask aiops-helper about what already happened:
+    "What broke in the last 24 hours, and how was it fixed?"
 EOF

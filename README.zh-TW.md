@@ -285,7 +285,7 @@ python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
 
 ### 怎麼跑
 
-kagent 1.x 需要 Kubernetes 1.37，比 home lab 的 k3s 新，所以 `deploy/kagent/up.sh` 會另外建一個 kind 叢集（跑在 Docker 裡的 Kubernetes）。它用自己的 kubeconfig 檔，碰不到 home lab。它會裝好 kagent、MCP server、一個叫 `aiops-fixer` 的 agent，以及四個壞掉的應用程式。
+kagent 1.x 需要 Kubernetes 1.37。`deploy/kagent/up.sh` 會另外建一個 kind 叢集（跑在 Docker 裡的 Kubernetes），實驗不會影響 home lab。它用自己的 kubeconfig 檔，碰不到 home lab。它會裝好 kagent、MCP server、一個叫 `aiops-fixer` 的 agent，以及四個壞掉的應用程式。
 
 ```bash
 # 在 WSL 裡、repo 根目錄執行。需要 docker、kind、kubectl、helm 3 和 kagent CLI。
@@ -388,27 +388,46 @@ bash deploy/kagent/up.sh      # 不會用到觸發器，對話由 diagnose 開
 - 找到四個 agent 本身的兩個 bug，都修好了。同一個 Deployment 有兩個壞 pod 時，會開兩個 Incident；agent 做到一半被重啟時，手上的物件會卡在 `Applying` 或 `Diagnosing`。
 - 一個錯誤的 image 會開兩個 Incident，因為 Kubernetes 先回報 `ErrImagePull`，之後才是 `ImagePullBackOff`。第二個會被拒絕（「container already runs that image」）。沒有壞處，所以還沒修。
 
+### 問它發生了什麼
+
+規則和 Lesson 修好的問題不需要 kagent，所以在 kagent 裡完全看不到。現在 `MERGED=on` 會多裝一個 agent `aiops-helper` 給人問：「過去 24 小時壞了什麼？怎麼修好的？」它不能改任何東西，有兩組工具：
+
+| 來源 | 工具 | 回答什麼 |
+| --- | --- | --- |
+| 我們的 MCP server | `list_incidents`、`get_incident`、`list_lessons`、`inspect_workload` | 壞了什麼、結果如何、有沒有問過人、下次哪些會直接修 |
+| kagent 內建工具 | `k8s_get_resources`、`k8s_get_events`、`k8s_get_pod_logs` | 現在跑著什麼、event、log |
+
+kagent 內建的工具伺服器用 cluster-admin 執行，還有一個 `shell` 工具。所以 [`80-helper.yaml`](deploy/kagent/80-helper.yaml) 另外跑一份，加上 `--read-only`，帳號也只能讀 `aiops-demo` 裡的 pod、log、event、Service 和 Deployment。只開唯讀還不夠：測試時，內建的唯讀工具把一個 Secret 的內容印了出來。
+
+kagent 也能定時執行 agent。想要每天的報告，就在 kagent UI 打開 Schedules，選 `aiops-helper`、時間和問題，每次執行會開一個新對話。這不能取代 monitor，因為 monitor 每隔幾秒就看一次，而且不用 LLM。這個版本的 kagent 沒有排程的資源種類，所以 `up.sh` 沒辦法幫你建。
+
+2026-12-28 用 `qwen3.5:4b` 試過。問過去 1、3、48 小時，它給的數字都跟 Incident 一致。它拒絕刪除 Deployment，也讀不到 Secret。模型載入後，一次回答要 5 到 30 秒。要注意的地方：
+
+- 在工具說明寫清楚怎麼選時間範圍之前，有一次問的是過去 1 小時，它卻給了過去兩天的數字。現在回答會先說時間範圍，請先看那個對不對。
+- 小模型偶爾會打錯字，也曾用中文回答英文問題。
+- kagent 的 log 工具不會像 `inspect_workload` 那樣遮掉密碼，Deployment 的 YAML 也會顯示直接寫在裡面的環境變數值。
+
 ### 還沒做的
 
 - 觸發器推過哪些請求只記在記憶體裡。重啟後，還在等的請求會再推一次。
 - 觸發器把每個問題開過幾次對話記在記憶體裡。重啟後，原本已經放棄的問題又會被開新對話。
 - 沒有用 `MERGED=on` 時，server 只在重啟前記得哪些修法回滾過，也不會寫入 Outcome。用了的話，兩者都存在叢集裡。
 - MCP server 無法確認是不是真的有人按了 Approve。它靠的是 kagent 的 `requireApproval`，以及只放行 kagent 和它的沙箱所在 namespace 的 NetworkPolicy。
-- 經過 kagent 的只測了 readiness 探針的案例，也只在 WSL2 上的 kind 跑過。home lab 沒有跑合併模式，因為 kagent 1.x 需要更新版的 Kubernetes。
+- 經過 kagent 的只測了 readiness 探針的案例，也只在 WSL2 上的 kind 跑過。home lab 還沒有跑合併模式。它在 2026-12-28 升到 1.37，已經符合 kagent 1.x 的需求。
 
 ## 專案結構
 
 ```
 agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simulate.py
              approval.py（人工核可）  outcomes.py（分數與實際結果）
-             fixer.py + mcp_server.py（把修法包成 MCP 工具，給 kagent 用）  trigger.py（自動開 kagent 對話）
+             fixer.py + records.py + mcp_server.py（把修法和紀錄包成 MCP 工具，給 kagent 用）  trigger.py（自動開 kagent 對話）
              watchdog.py（agent 停擺時推送通知）
              discuss.py（把 Incident 交給 kagent，必要時收回來）
 aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、guard.py、judge.py、
              websearch.py、evidence.py（擷取與清理）、crd.py（物件儲存）、metrics.py
 crds/        Incident、Remediation、Lesson、Outcome
 deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog
-             kagent/：在 kind 叢集上的 kagent 實驗（up.sh；70-merged.yaml 是兩邊合在一起）
+             kagent/：在 kind 叢集上的 kagent 實驗（up.sh；70-merged.yaml 是兩邊合在一起，80-helper.yaml 給人問問題）
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ```
 

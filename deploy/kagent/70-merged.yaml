@@ -336,7 +336,7 @@ metadata:
   namespace: aiops-system
 rules:
   - apiGroups: ["aiops.homelab.dev"]
-    resources: ["incidents"]
+    resources: ["incidents", "lessons"]
     verbs: ["get", "list"]
   - apiGroups: ["aiops.homelab.dev"]
     resources: ["remediations"]
