@@ -1,113 +1,12 @@
 # aiops-helper: the agent people talk to. It answers questions and can't change anything.
 #
 #   from our MCP server   what broke, how it was fixed, what will be fixed without asking
-#   from kagent's tools   list resources, events, pod logs
+#   from kagent's tools   list resources, events, pod logs (read-only, see values.yaml)
 #
-# kagent's own tool server runs as cluster-admin and has a `shell` tool. So this is a
-# second copy of the same image with two limits: --read-only (no writing tools at all)
-# and a ServiceAccount that can read a few things in aiops-demo. The first limit is not
-# enough: a read-only tool can still print a Secret if the account may read it.
+# up.sh and home-lab.sh fill in ${WATCHED}.
 #
 # Not covered: kagent's log tool does not redact like inspect_workload does, and a
 # Deployment's YAML shows env values written in it. Keep passwords in Secrets.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: kagent-tools-readonly
-  namespace: kagent
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: kagent-tools-readonly
-  namespace: aiops-demo
-rules:
-  - apiGroups: [""]
-    resources: ["pods", "pods/log", "events", "services"]
-    verbs: ["get", "list"]
-  - apiGroups: ["apps"]
-    resources: ["deployments", "replicasets"]
-    verbs: ["get", "list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: kagent-tools-readonly
-  namespace: aiops-demo
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: kagent-tools-readonly
-subjects:
-  - kind: ServiceAccount
-    name: kagent-tools-readonly
-    namespace: kagent
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: kagent-tools-readonly
-  namespace: kagent
-  labels: {app: kagent-tools-readonly}
-spec:
-  replicas: 1
-  selector:
-    matchLabels: {app: kagent-tools-readonly}
-  template:
-    metadata:
-      labels: {app: kagent-tools-readonly}
-    spec:
-      serviceAccountName: kagent-tools-readonly
-      enableServiceLinks: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        seccompProfile: {type: RuntimeDefault}
-      containers:
-        - name: tools
-          image: ghcr.io/kagent-dev/kagent/tools:0.3.2   # the version kagent 1.1.0 installs
-          command: ["/tool-server"]
-          args: ["--port", "8084", "--read-only", "--tools", "k8s"]
-          ports:
-            - {name: mcp, containerPort: 8084}
-          readinessProbe:
-            httpGet: {path: /health, port: mcp}
-            periodSeconds: 10
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: {drop: ["ALL"]}
-          volumeMounts:
-            - {name: tmp, mountPath: /tmp}
-          resources:
-            requests: {cpu: 10m, memory: 64Mi}
-            limits: {cpu: 500m, memory: 256Mi}
-      volumes:
-        - name: tmp
-          emptyDir: {}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: kagent-tools-readonly
-  namespace: kagent
-spec:
-  selector: {app: kagent-tools-readonly}
-  ports:
-    - {name: mcp, port: 8084, targetPort: mcp}
----
-apiVersion: api.kagent.dev/v1alpha3
-kind: RemoteMCPServer
-metadata:
-  name: kubernetes-readonly
-  namespace: kagent
-spec:
-  description: kagent's own Kubernetes tools, read-only, limited to aiops-demo, no Secrets
-  protocol: STREAMABLE_HTTP
-  url: http://kagent-tools-readonly.kagent.svc.cluster.local:8084/mcp
-  timeout: 60s
-  terminateOnClose: true
----
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
@@ -122,7 +21,7 @@ spec:
       modelConfig:
         name: aiops-ollama
       systemPrompt: |
-        You answer questions about the apps in the Kubernetes namespace aiops-demo and
+        You answer questions about the apps in the Kubernetes namespaces ${WATCHED} and
         about AIOps, the system that repairs them in the background. You can only read.
 
         Which tool to use:
@@ -132,7 +31,7 @@ spec:
         - What will be fixed without asking next time: list_lessons.
         - What is wrong with a pod right now: inspect_workload.
         - What is running now, events, logs: k8s_get_resources, k8s_get_events,
-          k8s_get_pod_logs, always with namespace aiops-demo.
+          k8s_get_pod_logs, always with one of those namespaces.
 
         Rules:
         - Answer in the language of the question. For Chinese, use Traditional Chinese (繁體中文).
@@ -163,7 +62,7 @@ spec:
         - mcp:
             server:
               kind: RemoteMCPServer
-              name: kubernetes-readonly
+              name: kagent-tool-server
             tools:
               - k8s_get_resources
               - k8s_get_events

@@ -121,6 +121,17 @@ def test_missing_pod_refused(config):
 
 
 # --- check -------------------------------------------------------------------
+@pytest.mark.parametrize("params", [None, {}, {"path": " "}])
+def test_a_forgotten_parameter_is_asked_for_instead_of_ending_the_talk(config, params):
+    out = tools(config).check_fix("demo", "web-abc", "set_readiness_probe_path", params)
+    assert not out["ok"] and '"path"' in out["reason"]
+    assert "again" in out["next"] and "do not call" not in out["next"]
+    refused = tools(config).check_fix("demo", "web-abc", "rollout_restart")
+    assert "do not call" in refused["next"]
+    assert "set_readiness_probe_path" in refused["next"]   # what it can still try
+    assert "Not tried" not in tools(config).check_fix("kube-system", "x", "rollout_restart")["next"]
+
+
 def test_check_fix_describes_change_without_patching(config):
     kube = FakeKube()
     out = tools(config, kube).check_fix("demo", "web-abc", "set_readiness_probe_path", {"path": "/"})

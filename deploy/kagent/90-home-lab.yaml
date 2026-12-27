@@ -1,0 +1,99 @@
+# What the home lab (k3s) needs on top of the kind setup. Applied by home-lab.sh, which
+# fills in ${NODE_IP} and ${UI_HOST}.
+#
+# This install has no login: whoever reaches its UI or API can approve fixes and create agents.
+# So only its own namespaces, our diagnose agent and the node itself may connect. The node
+# is Traefik (host network), which on this machine answers to localhost and Tailscale only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-in
+  namespace: kagent
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: [kagent, ate-system]}
+        - ipBlock: {cidr: 10.42.0.1/32}       # the node, as pods see it
+        - ipBlock: {cidr: ${NODE_IP}/32}
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: aiops-system}
+          podSelector:
+            matchLabels: {aiops.homelab.dev/agent: diagnose}
+      ports:
+        - {protocol: TCP, port: 8083}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {app: aiops-mcp}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: [kagent, ate-system]}
+        - ipBlock: {cidr: 10.42.0.1/32}       # health checks
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock: {cidr: 10.43.0.1/32}       # kubernetes Service VIP
+      ports:
+        - {protocol: TCP, port: 443}
+    - to:
+        - ipBlock: {cidr: ${NODE_IP}/32}      # API server on the node
+      ports:
+        - {protocol: TCP, port: 6443}
+    - to:
+        - ipBlock: {cidr: 10.42.0.0/16}       # pods, to pre-check a new probe path
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: diagnose-kagent
+  namespace: aiops-system
+spec:
+  podSelector:
+    matchLabels: {aiops.homelab.dev/agent: diagnose}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kagent}
+      ports:
+        - {protocol: TCP, port: 8083}         # A2A: open and follow conversations
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kagent-ui
+  namespace: kagent
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: ${UI_HOST}
+      http: &ui
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: kagent-ui, port: {number: 8080}}
+    - host: kagent.localhost
+      http: *ui

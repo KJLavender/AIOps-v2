@@ -397,15 +397,42 @@ bash deploy/kagent/up.sh      # 不會用到觸發器，對話由 diagnose 開
 | 我們的 MCP server | `list_incidents`、`get_incident`、`list_lessons`、`inspect_workload` | 壞了什麼、結果如何、有沒有問過人、下次哪些會直接修 |
 | kagent 內建工具 | `k8s_get_resources`、`k8s_get_events`、`k8s_get_pod_logs` | 現在跑著什麼、event、log |
 
-kagent 內建的工具伺服器用 cluster-admin 執行，還有一個 `shell` 工具。所以 [`80-helper.yaml`](deploy/kagent/80-helper.yaml) 另外跑一份，加上 `--read-only`，帳號也只能讀 `aiops-demo` 裡的 pod、log、event、Service 和 Deployment。只開唯讀還不夠：測試時，內建的唯讀工具把一個 Secret 的內容印了出來。
+kagent 內建的工具伺服器預設用 cluster-admin 執行，還有一個 `shell` 工具。安裝設定可以把它縮小，所以 [`values.yaml`](deploy/kagent/values.yaml) 只留唯讀的 Kubernetes 工具，帳號讀不到 Secret，也只看得到有監控的 namespace。只開唯讀還不夠：測試時，內建的唯讀工具把一個 Secret 的內容印了出來。
 
 kagent 也能定時執行 agent。想要每天的報告，就在 kagent UI 打開 Schedules，選 `aiops-helper`、時間和問題，每次執行會開一個新對話。這不能取代 monitor，因為 monitor 每隔幾秒就看一次，而且不用 LLM。這個版本的 kagent 沒有排程的資源種類，所以 `up.sh` 沒辦法幫你建。
 
 2026-12-28 用 `qwen3.5:4b` 試過。問過去 1、3、48 小時，它給的數字都跟 Incident 一致。它拒絕刪除 Deployment，也讀不到 Secret。模型載入後，一次回答要 5 到 30 秒。要注意的地方：
 
 - 在工具說明寫清楚怎麼選時間範圍之前，有一次問的是過去 1 小時，它卻給了過去兩天的數字。現在回答會先說時間範圍，請先看那個對不對。
-- 小模型偶爾會打錯字，也曾用中文回答英文問題。
+- 小模型偶爾會打錯字，也曾用中文回答英文問題。在 home lab 上，有一次它說「修好 2 個 app」，其實是同一個 app 修了兩次。次數本身是對的。
 - kagent 的 log 工具不會像 `inspect_workload` 那樣遮掉密碼，Deployment 的 YAML 也會顯示直接寫在裡面的環境變數值。
+
+### 在 home lab 上
+
+2026-12-28 起，home lab（WSL2 上的 k3s 1.37）也是兩邊一起跑。四個 agent 要先在跑：
+
+```bash
+sudo bash deploy/kagent/home-lab.sh               # 安裝，或改了東西之後更新
+sudo HANDOFF=off bash deploy/kagent/home-lab.sh   # 只用原本的四個 agent；kagent 還留著
+```
+
+腳本會安裝 kagent，把內建工具調成唯讀。如果它們還能讀 Secret、改 Deployment 或在 pod 裡執行指令，腳本就會停下來。NetworkPolicy（[`90-home-lab.yaml`](deploy/kagent/90-home-lab.yaml)）讓其他 pod 連不到 kagent 和 MCP server。
+
+第一次在上面實測，是把 `demo-web`（一個 nginx）的 readiness 探針路徑設錯，模型是 `qwen3.5:4b`：
+
+| 第幾次 | 結果 |
+| --- | --- |
+| 1 | 模型看到 404，但呼叫 `check_fix` 時忘了給新路徑。我們的回覆叫它別再試這個動作，它就放棄了。沒有改到任何東西 |
+| 2，改好那句回覆之後 | 它只試了重啟，被拒絕後就放棄。沒有改到任何東西 |
+| 3，再改一次工具的說明文字之後 | 它提出 `/`。在 kagent 核可（由腳本代按），從開 Incident 到通過驗證 94 秒 |
+| 4，用同樣的方法再弄壞 | Lesson 修好，42 秒，沒有問人 |
+
+小模型會照工具的回覆去做。現在的文字會說缺了哪個參數、還有哪些允許的動作沒試過，也會提示它：log 裡找不到能用的路徑時，先試 `/`。最後這個提示剛好很適合這個測試。改完之後只成功過一次，還看不出成功率有多高。
+
+安裝時另外要處理的兩件事：
+
+- kagent 的沙箱需要共享掛載，WSL 的根目錄不是，所以 pod 會出現「not a shared or slave mount」。腳本加了一個小的 systemd unit，只共享 `/var/lib/ate`。
+- 節點同時有 IPv4 和 IPv6 位址，腳本用 IPv4 那個。
 
 ### 還沒做的
 
@@ -413,7 +440,7 @@ kagent 也能定時執行 agent。想要每天的報告，就在 kagent UI 打�
 - 觸發器把每個問題開過幾次對話記在記憶體裡。重啟後，原本已經放棄的問題又會被開新對話。
 - 沒有用 `MERGED=on` 時，server 只在重啟前記得哪些修法回滾過，也不會寫入 Outcome。用了的話，兩者都存在叢集裡。
 - MCP server 無法確認是不是真的有人按了 Approve。它靠的是 kagent 的 `requireApproval`，以及只放行 kagent 和它的沙箱所在 namespace 的 NetworkPolicy。
-- 經過 kagent 的只測了 readiness 探針的案例，也只在 WSL2 上的 kind 跑過。home lab 還沒有跑合併模式。它在 2026-12-28 升到 1.37，已經符合 kagent 1.x 的需求。
+- 經過 kagent 的案例以 readiness 探針為主，在 kind 和 home lab 上都跑過，兩個都在同一台電腦的 WSL2 上。
 
 ## 專案結構
 
@@ -427,7 +454,7 @@ aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、gu
              websearch.py、evidence.py（擷取與清理）、crd.py（物件儲存）、metrics.py
 crds/        Incident、Remediation、Lesson、Outcome
 deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog
-             kagent/：在 kind 叢集上的 kagent 實驗（up.sh；70-merged.yaml 是兩邊合在一起，80-helper.yaml 給人問問題）
+             kagent/：在 kind（up.sh）或 home lab（home-lab.sh）上跑 kagent；70、71 是兩邊合在一起，80-helper.yaml 給人問問題
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ```
 

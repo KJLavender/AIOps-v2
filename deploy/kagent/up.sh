@@ -102,11 +102,16 @@ if [ "${GVISOR_PLATFORM:-}" = "ptrace" ]; then
       PTRACE_IMAGE="ateworker-gvisor-ptrace:${WORKER_IMAGE##*:}"
       docker build -q --build-arg "WORKER_IMAGE=$WORKER_IMAGE" -t "$PTRACE_IMAGE" "$HERE/wsl-ptrace"
       kind load docker-image "$PTRACE_IMAGE" --name "$CLUSTER"
-      kubectl -n kagent patch workerpool kagent-default --type merge \
-        -p "{\"spec\":{\"workerImage\":\"$PTRACE_IMAGE\"}}"
+      WORKER_IMAGE="$PTRACE_IMAGE"
       ;;
   esac
 fi
+
+step "kagent settings: read-only built-in tools, no example agents"
+helm upgrade kagent oci://ghcr.io/kagent-dev/kagent/helm/kagent -n kagent --reuse-values \
+  --version "$(helm -n kagent list -f '^kagent$' -o json | sed -E 's/.*"chart":"kagent-([^"]+)".*/\1/')" \
+  -f "$HERE/values.yaml" --set "kagent-tools.rbac.namespaces={kagent,aiops-demo}" \
+  ${WORKER_IMAGE:+--set "substrateWorkerPool.workerImage=$WORKER_IMAGE"} --wait --timeout 4m >/dev/null
 
 step "MCP server image"
 docker build -f Dockerfile.mcp -t aiops-mcp:local .
@@ -131,7 +136,7 @@ sed -e "s#\${KIND_GATEWAY}#$KIND_GATEWAY#" "$HERE/35-ollama-service.yaml" | kube
 
 step "kagent agent (model $OLLAMA_MODEL at $OLLAMA_HOST)"
 sed -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" \
-  "$HERE/40-kagent-agent.yaml" | kubectl apply -f -
+  -e "s#\${WATCHED}#aiops-demo#" "$HERE/40-kagent-agent.yaml" | kubectl apply -f -
 
 AGENTS="deploy/aiops-monitor deploy/aiops-diagnose deploy/aiops-repair deploy/aiops-validate"
 if [ "${MERGED:-}" = "on" ]; then
@@ -142,7 +147,9 @@ if [ "${MERGED:-}" = "on" ]; then
   sed -e "s#\${KIND_SUBNET}#$KIND_SUBNET#" -e "s#\${OLLAMA_HOST}#$OLLAMA_HOST#" \
     -e "s#\${OLLAMA_MODEL}#$OLLAMA_MODEL#" "$HERE/70-merged.yaml" | kubectl apply -f -
   allow_ntfy aiops-diagnose
-  kubectl apply -f "$HERE/80-helper.yaml"      # aiops-helper: answers questions, changes nothing
+  kubectl apply -f "$HERE/71-merged-mcp-rbac.yaml"
+  # aiops-helper: answers questions, changes nothing
+  sed -e "s#\${WATCHED}#aiops-demo#" "$HERE/80-helper.yaml" | kubectl apply -f -
   # shellcheck disable=SC2086
   kubectl -n aiops-system rollout restart $AGENTS >/dev/null
   for d in $AGENTS; do kubectl -n aiops-system rollout status "$d" --timeout=120s; done

@@ -397,15 +397,42 @@ The fixes made by rules and Lessons never showed up in kagent, because they don'
 | Our MCP server | `list_incidents`, `get_incident`, `list_lessons`, `inspect_workload` | What broke, how it ended, whether a person was asked, what will be fixed without asking next time |
 | kagent's own tools | `k8s_get_resources`, `k8s_get_events`, `k8s_get_pod_logs` | What is running now, events, logs |
 
-kagent's built-in tool server runs as cluster-admin and includes a `shell` tool. So [`80-helper.yaml`](deploy/kagent/80-helper.yaml) starts a second copy with `--read-only` and an account that can only read pods, logs, events, Services and Deployments in `aiops-demo`. Read-only alone is not enough: in a test, the built-in read-only tools printed the content of a Secret.
+By default kagent's built-in tool server runs as cluster-admin and includes a `shell` tool. The chart can narrow it down, so [`values.yaml`](deploy/kagent/values.yaml) keeps only the read-only Kubernetes tools, with an account that can't read Secrets and only sees the watched namespaces. Read-only alone is not enough: in a test, the built-in read-only tools printed the content of a Secret.
 
 kagent can also run an agent on a schedule. To get a daily report, open Schedules in the kagent UI, choose `aiops-helper`, a time, and a question. Each run opens a new conversation. This doesn't replace the monitor agent, which looks every few seconds without an LLM. kagent has no resource type for schedules in this version, so `up.sh` can't create one.
 
 Tried on 2026-12-28 with `qwen3.5:4b`. The numbers it gave for the last 1, 3 and 48 hours matched the Incidents. It refused to delete a Deployment, and it could not read a Secret. An answer took 5 to 30 seconds once the model was loaded. What to watch out for:
 
 - Before the tool description said how to choose the period, it once answered a question about the last hour with the numbers of the last two days. The answer now starts with the period, so check that first.
-- The small model sometimes misspells a word, and it answered an English question in Chinese.
+- The small model sometimes misspells a word, and it answered an English question in Chinese. On the home lab it once said "2 apps fixed" for one app fixed twice. The counts themselves were right.
 - kagent's log tool does not remove passwords from logs the way `inspect_workload` does, and a Deployment's YAML shows the env values written in it.
+
+### On the home lab
+
+Since 2026-12-28 the home lab (k3s 1.37 on WSL2) runs both together. The four agents must be running already:
+
+```bash
+sudo bash deploy/kagent/home-lab.sh               # install, or update after a change
+sudo HANDOFF=off bash deploy/kagent/home-lab.sh   # back to the four agents alone; kagent stays installed
+```
+
+The script installs kagent, turns its built-in tools down to read-only and stops if they can still read Secrets, change Deployments or run commands in a pod. NetworkPolicies ([`90-home-lab.yaml`](deploy/kagent/90-home-lab.yaml)) keep other pods away from kagent and from the MCP server.
+
+The first live test there broke `demo-web`, an nginx with a wrong readiness probe path, with `qwen3.5:4b`:
+
+| Try | What happened |
+| --- | --- |
+| 1 | The model found the 404 but called `check_fix` without the new path. Our answer told it not to try that action again, so it gave up. Nothing was changed |
+| 2, with that answer fixed | It only tried a restart, was refused, and gave up. Nothing was changed |
+| 3, after changing the tool texts again | It proposed `/`. Approved in kagent (by a script), validated 94 seconds after the Incident opened |
+| 4, broken the same way again | Fixed by the Lesson in 42 seconds. Nobody was asked |
+
+A small model does what the tool's answer tells it to. The texts now say which parameter is missing, which allowed actions it hasn't tried yet, and to try `/` if the logs show no working path. That last hint fits this test well. One success after the change doesn't show how often it will work.
+
+Two things the installation needed:
+
+- kagent's sandbox needs a shared mount, and WSL's root isn't one. The pod failed with "not a shared or slave mount". The script adds a small systemd unit that shares only `/var/lib/ate`.
+- The node had an IPv4 and an IPv6 address. The script uses the IPv4 one.
 
 ### Not done yet
 
@@ -413,7 +440,7 @@ Tried on 2026-12-28 with `qwen3.5:4b`. The numbers it gave for the last 1, 3 and
 - The trigger keeps its count of chats per problem in memory. After a restart, a problem it had given up on gets new chats.
 - Without `MERGED=on`, the server remembers rolled-back fixes only until it restarts, and it doesn't write Outcomes. With it, both live in the cluster.
 - The MCP server can't tell whether a person really pressed Approve. It relies on kagent's `requireApproval` and on a NetworkPolicy that only lets in the namespaces kagent and its sandbox run in.
-- Only readiness probe cases went through kagent, and only on kind under WSL2. The home lab does not run the merged mode yet. Its Kubernetes is new enough since 2026-12-28 (1.37, which kagent 1.x needs).
+- Mostly readiness probe cases went through kagent, on kind and on the home lab, both under WSL2 on one PC.
 
 ## Project layout
 
@@ -427,7 +454,7 @@ aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, 
              websearch.py, evidence.py (capture and cleaning), crd.py (object store), metrics.py
 crds/        Incident, Remediation, Lesson, Outcome
 deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog
-             kagent/: the kagent experiment on a kind cluster (up.sh; 70-merged.yaml for both together, 80-helper.yaml for questions)
+             kagent/: kagent on a kind cluster (up.sh) or the home lab (home-lab.sh); 70/71 for both together, 80-helper.yaml for questions
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```
 

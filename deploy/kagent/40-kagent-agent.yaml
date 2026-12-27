@@ -1,5 +1,5 @@
 # kagent side: the model, our MCP server, and an agent that can only use it.
-# up.sh fills in ${OLLAMA_HOST} and ${OLLAMA_MODEL} (envsubst) before applying.
+# up.sh and home-lab.sh fill in ${OLLAMA_HOST}, ${OLLAMA_MODEL} and ${WATCHED}.
 #
 # The agent gets no kagent-tool-server binding, so it has no k8s_* tools of its
 # own; the only way it can change the cluster is apply_fix, and every apply_fix
@@ -26,7 +26,7 @@ metadata:
   name: aiops
   namespace: kagent
 spec:
-  description: Safe fixes for unhealthy pods in aiops-demo (fixed action catalog, validation, rollback)
+  description: Safe fixes for unhealthy pods in ${WATCHED} (fixed action catalog, validation, rollback)
   protocol: STREAMABLE_HTTP
   url: http://aiops-mcp.aiops-system.svc.cluster.local:8000/mcp
   timeout: 600s            # apply_fix waits for validation (see 20-mcp-server.yaml)
@@ -42,11 +42,11 @@ spec:
     name: kagent-default
   template:
     inline:
-      description: Fixes unhealthy pods in aiops-demo through the AIOps MCP server.
+      description: Fixes unhealthy pods in ${WATCHED} through the AIOps MCP server.
       modelConfig:
         name: aiops-ollama
       systemPrompt: |
-        You fix unhealthy pods in the Kubernetes namespace aiops-demo.
+        You fix unhealthy pods in the Kubernetes namespaces: ${WATCHED}.
 
         Work in this order:
         1. Call inspect_workload for the pod. If it is healthy, say so and stop.

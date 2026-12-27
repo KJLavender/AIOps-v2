@@ -53,7 +53,9 @@ def params_help(config: Config) -> dict[str, dict[str, str]]:
     copies a sample verbatim (it sent "/ready" to an app that only serves "/")."""
     return {
         "set_readiness_probe_path": {"path": "a URL path the app already answers with 2xx; "
-                                             "look for it in the logs, it is not the failing path"},
+                                             "look for it in the logs, it is not the failing path. "
+                                             "If the logs show none, try the root path /. check_fix "
+                                             "requests the path on the running pod before accepting it"},
         "rollout_restart": {},
         "lower_requests": {"cpu": "optional, lower than the current cpu request",
                            "memory": "optional, lower than the current memory request"},
@@ -71,11 +73,19 @@ AFTER_APPLY = ("This was the final step for this pod. Do not call more tools. Re
 # apply_fix with an action check_fix had just refused, which asks a person to
 # approve something apply_fix will refuse anyway.
 AFTER_REFUSED_CHECK = ("apply_fix would refuse this too, so do not call it with this action and "
-                       "parameters. Try a different action only if the evidence supports it; "
-                       "otherwise reply to the user and stop.")
+                       "parameters. {others}If no action fits the evidence, reply to the user and stop.")
+
+
+# A forgotten parameter is a slip, not a verdict on the fix. In the home lab run the model
+# picked the right action without a path, was told not to try again, and gave up.
+_REQUIRED = {"set_readiness_probe_path": "path", "set_memory_limit": "memory"}
 
 
 class Refused(Exception):
+    pass
+
+
+class MissingParam(Refused):
     pass
 
 
@@ -131,8 +141,12 @@ class FixTools:
                   params: Optional[dict] = None) -> dict[str, Any]:
         try:
             target, plan, _ = self._evaluate(namespace, pod, action, params)
+        except MissingParam as exc:
+            return {**self._refused("check", namespace, pod, exc, action=action),
+                    "next": "Call check_fix again with the same action and this parameter filled in."}
         except Refused as exc:
-            return {**self._refused("check", namespace, pod, exc, action=action), "next": AFTER_REFUSED_CHECK}
+            return {**self._refused("check", namespace, pod, exc, action=action),
+                    "next": AFTER_REFUSED_CHECK.format(others=self._others(namespace, pod, action))}
         return {"ok": True, "deployment": target.deployment_name, "change": plan.summary,
                 "note": "apply_fix re-checks all of this against the live cluster"}
 
@@ -256,6 +270,15 @@ class FixTools:
         return {"ok": False, "result": "pending", "reason": "repair or validate has not finished; "
                 f"see `kubectl get remediation {name} -n {self.config.system_namespace}`"}
 
+    def _others(self, namespace: str, pod: str, action: str) -> str:
+        """The allowed actions that were not tried yet, for a model that would give up after one."""
+        try:
+            issue = self._target(namespace, pod).issue
+        except Refused:
+            return ""
+        others = [a for a in actions.allowed_for(issue.symptom, "llm") if a != action] if issue else []
+        return f"Not tried yet for this symptom: {', '.join(others)}. " if others else ""
+
     # --- checks ----------------------------------------------------------------
     def _target(self, namespace: str, pod: str) -> Target:
         if not isinstance(namespace, str) or not _NAMESPACE_RE.match(namespace):
@@ -279,6 +302,9 @@ class FixTools:
         if not isinstance(action, str) or not _ACTION_RE.match(action):
             raise Refused(f"invalid action {action!r}")
         params = _clean_params(params)
+        needed = _REQUIRED.get(action)
+        if needed and not params.get(needed, "").strip():
+            raise MissingParam(f'params needs "{needed}": {params_help(self.config)[action][needed]}')
         target = self._target(namespace, pod)
         issue = target.issue
         if issue is None:

@@ -1,0 +1,19 @@
+# Helm values for kagent itself, applied by up.sh and home-lab.sh after `kagent install`.
+#
+# By default kagent's built-in tool server is cluster-admin and offers 126 tools, one of
+# them a shell. aiops-helper only needs to look at things, so: Kubernetes tools only, no
+# writing tools, and an account that can read the listed namespaces but no Secrets. All
+# three matter: a read-only tool still prints a Secret if its account may read it.
+# The scripts add rbac.namespaces.
+kagent-tools:
+  tools:
+    enabledTools: [k8s]
+    args: ["--read-only"]
+  rbac:
+    readOnly: true
+    allowSecrets: false
+examples:
+  enabled: false        # platform-agent and its sub-agents, built on the cluster-admin tools
+harnesses:
+  claude: {enabled: false}
+  codex: {enabled: false}

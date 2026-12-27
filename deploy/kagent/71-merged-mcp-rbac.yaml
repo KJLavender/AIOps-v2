@@ -1,0 +1,65 @@
+# The MCP server when it works with the four agents: it reads the watched namespace and
+# writes only our own objects; repair does the patching. On kind this replaces the Role in
+# 10-mcp-rbac.yaml, which may patch Deployments. home-lab.sh applies it per namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-mcp
+  namespace: aiops-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+rules:
+  - apiGroups: ["aiops.homelab.dev"]
+    resources: ["incidents", "lessons"]
+    verbs: ["get", "list"]
+  - apiGroups: ["aiops.homelab.dev"]
+    resources: ["remediations"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["aiops.homelab.dev"]
+    resources: ["incidents/status", "remediations/status"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-mcp
+  namespace: aiops-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-mcp
+subjects:
+  - kind: ServiceAccount
+    name: aiops-mcp
+    namespace: aiops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-mcp
+  namespace: aiops-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-mcp
+subjects:
+  - kind: ServiceAccount
+    name: aiops-mcp
+    namespace: aiops-system
