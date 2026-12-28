@@ -249,7 +249,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 184 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 186 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 5 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -404,6 +404,7 @@ kagent 也能定時執行 agent。想要每天的報告，就在 kagent UI 打�
 2026-12-28 用 `qwen3.5:4b` 試過。問過去 1、3、48 小時，它給的數字都跟 Incident 一致。它拒絕刪除 Deployment，也讀不到 Secret。模型載入後，一次回答要 5 到 30 秒。要注意的地方：
 
 - 在工具說明寫清楚怎麼選時間範圍之前，有一次問的是過去 1 小時，它卻給了過去兩天的數字。現在回答會先說時間範圍，請先看那個對不對。
+- 第一次排程的報告要整理 20 個 app，它把已經修好的也列成還沒好。現在 `list_incidents` 一開頭就給一句整理好的摘要，模型只要翻譯，之後已經刪掉的 app 也不算在沒修好的裡面。改完後的六次回答都跟 Incident 一致。
 - 小模型偶爾會打錯字，也曾用中文回答英文問題。在 home lab 上，有一次它說「修好 2 個 app」，其實是同一個 app 修了兩次。次數本身是對的。
 - kagent 的 log 工具不會像 `inspect_workload` 那樣遮掉密碼，Deployment 的 YAML 也會顯示直接寫在裡面的環境變數值。
 

@@ -112,7 +112,7 @@ def main() -> int:
     # AIOPS_HANDOFF=kagent: approved fixes go to the repair agent through a Remediation,
     # and this server needs no permission to change a Deployment.
     store = crd.Store(kube, config.system_namespace) if config.handoff == "kagent" else None
-    server = build(FixTools(config, kube, store=store), RecordTools(config, store) if store else None)
+    server = build(FixTools(config, kube, store=store), RecordTools(config, store, kube) if store else None)
     hosts = [h.strip() for h in os.getenv("AIOPS_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
     security = TransportSecuritySettings(allowed_hosts=hosts, validate_origin=False) if hosts else None
     server.run(transport="streamable-http", host=os.getenv("AIOPS_MCP_HOST", "0.0.0.0"),

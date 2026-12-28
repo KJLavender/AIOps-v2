@@ -16,10 +16,12 @@ from typing import Any, Optional
 from aiops import crd
 from aiops.config import Config
 from aiops.evidence import redact
+from aiops.kube import KubeClient, KubectlError
 
 _NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,120}[a-z0-9])?$")
 _MAX_PROBLEMS = 20
 _MAX_TIMES = 5
+_MAX_NAMES = 5
 
 _HOW = {
     "rule": "fixed automatically by a built-in rule, nobody was asked",
@@ -76,10 +78,26 @@ def _result(incident: dict, remediation: Optional[dict]) -> dict[str, Any]:
     return {**out, "change": change} if change else out
 
 
+def _names(apps: Optional[dict]) -> str:
+    names = list(apps or {})
+    more = f" and {len(names) - _MAX_NAMES} more" if len(names) > _MAX_NAMES else ""
+    return f" ({', '.join(names[:_MAX_NAMES])}{more})" if names else ""
+
+
 class RecordTools:
-    def __init__(self, config: Config, store: crd.Store) -> None:
+    def __init__(self, config: Config, store: crd.Store, kube: Optional[KubeClient] = None) -> None:
         self.config = config
         self.store = store
+        self.kube = kube
+
+    def _deleted(self, target: dict) -> bool:
+        kind = "deployment" if target.get("deployment") else "pod"
+        try:
+            if self.kube:
+                self.kube.get(kind, target.get(kind) or "", target.get("namespace") or "")
+        except KubectlError as exc:
+            return "NotFound" in str(exc)  # any other error: we don't know, so keep reporting it
+        return False
 
     def list_incidents(self, hours: int = 24) -> dict[str, Any]:
         hours = max(1, min(int(hours), self.config.retention_days * 24))
@@ -88,14 +106,18 @@ class RecordTools:
                          if crd.age_seconds(i["metadata"]["creationTimestamp"]) <= hours * 3600),
                         key=lambda i: i["metadata"]["creationTimestamp"], reverse=True)
         counts = {"fixedWithoutAsking": 0, "fixedAfterApproval": 0, "notFixed": 0, "inProgress": 0, "duplicates": 0}
+        targets = {i["spec"]["key"]: i["spec"]["target"] for i in reversed(recent)}  # the newest wins
+        fixed: dict[str, dict] = {}
         problems: dict[str, dict] = {}  # the same problem is re-checked now and then: one entry each
         for inc in recent:
             name, rem = inc["metadata"]["name"], remediations.get(inc["metadata"]["name"])
             result = _result(inc, rem)
             asked = (rem or {}).get("spec", {}).get("source") == "llm"
-            counts[{"in progress": "inProgress", "not fixed": "notFixed", "duplicate": "duplicates"}.get(
-                result["result"], "fixedAfterApproval" if asked else "fixedWithoutAsking")] += 1
+            count = {"in progress": "inProgress", "not fixed": "notFixed", "duplicate": "duplicates"}.get(
+                result["result"], "fixedAfterApproval" if asked else "fixedWithoutAsking")
+            counts[count] += 1
             target = inc["spec"]["target"]
+            fixed.setdefault(count, {})[target.get("deployment") or target.get("pod")] = True  # keeps the order
             problem = problems.setdefault(inc["spec"]["key"], {
                 "namespace": target.get("namespace"), "app": target.get("deployment") or target.get("pod"),
                 "symptom": inc["spec"]["symptom"], "times": 0, "latestFirst": []})
@@ -104,9 +126,19 @@ class RecordTools:
                 problem["latestFirst"].append(
                     {"incident": name, "openedAt": _time(inc["metadata"]["creationTimestamp"]), **result})
         # notFixed counts incidents, and an app nobody repairs gets a new one every few hours
-        broken = sorted({p["app"] for p in problems.values() if p["latestFirst"][0]["result"] == "not fixed"})
-        return {"ok": True, "hours": hours, "now": _time(crd.now()), "incidents": len(recent), **counts,
-                "appsStillNotFixed": broken,
+        broken, deleted = set(), set()
+        for key, p in problems.items():
+            if p["latestFirst"][0]["result"] == "not fixed":
+                (deleted if self._deleted(targets[key]) else broken).add(p["app"])
+        # The 4b model put fixed apps in the list of broken ones when it had to pick them out of a
+        # long answer itself. So the answer to the usual question comes first, in words.
+        summary = (f"Last {hours} hours: {counts['fixedWithoutAsking']} times fixed without asking anybody"
+                   f"{_names(fixed.get('fixedWithoutAsking'))}, {counts['fixedAfterApproval']} times fixed after "
+                   f"a person approved{_names(fixed.get('fixedAfterApproval'))}. "
+                   f"Apps still not fixed ({len(broken)}): {', '.join(sorted(broken)) or 'none'}.")
+        return {"ok": True, "summary": summary, "hours": hours, "now": _time(crd.now()),
+                "incidents": len(recent), **counts,
+                "appsStillNotFixed": sorted(broken), "notFixedButDeletedSince": sorted(deleted - broken),
                 "problems": list(problems.values())[:_MAX_PROBLEMS],
                 "notShown": max(0, len(problems) - _MAX_PROBLEMS)}
 

@@ -39,10 +39,10 @@ spec:
         - If a tool returns an error, say in one sentence that you could not read it. Do not
           explain it from general knowledge and do not offer another way.
         - Copy names, numbers and times exactly as returned.
-        - For "what broke", start with the period (hours in the result). Then: how many
-          incidents were fixed without asking anybody, how many after a person approved,
-          and the apps in appsStillNotFixed by name. notFixed counts repeated checks of the
-          same app, so say "checked N times", not "N problems". Then one short line per app.
+        - For "what broke" or a report, translate `summary` from list_incidents: the period,
+          both numbers, and the apps still not fixed. That list is complete, so never add a
+          name to it. notFixed counts repeated checks of the same app: leave it out.
+          Add one short line per app only when the question asks for details.
         - Be brief. No headings, no advice nobody asked for.
         - You can't change anything. If asked to fix something, say that AIOps handles
           broken pods by itself and asks for approval in a conversation with aiops-fixer.

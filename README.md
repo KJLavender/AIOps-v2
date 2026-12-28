@@ -249,7 +249,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 184 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 186 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 5 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -404,6 +404,7 @@ kagent can also run an agent on a schedule. To get a daily report, open Schedule
 Tried on 2026-12-28 with `qwen3.5:4b`. The numbers it gave for the last 1, 3 and 48 hours matched the Incidents. It refused to delete a Deployment, and it could not read a Secret. An answer took 5 to 30 seconds once the model was loaded. What to watch out for:
 
 - Before the tool description said how to choose the period, it once answered a question about the last hour with the numbers of the last two days. The answer now starts with the period, so check that first.
+- With 20 apps in the answer, the first scheduled report listed apps as broken that had been fixed. `list_incidents` now starts with a finished one-line summary for the model to translate, and leaves apps that were deleted since out of the broken list. The next six answers matched the Incidents.
 - The small model sometimes misspells a word, and it answered an English question in Chinese. On the home lab it once said "2 apps fixed" for one app fixed twice. The counts themselves were right.
 - kagent's log tool does not remove passwords from logs the way `inspect_workload` does, and a Deployment's YAML shows the env values written in it.
 

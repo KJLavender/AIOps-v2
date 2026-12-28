@@ -3,6 +3,7 @@ import pytest
 
 from agents.records import RecordTools
 from aiops import crd
+from aiops.kube import KubectlError
 
 
 @pytest.fixture
@@ -53,6 +54,29 @@ def test_an_app_nobody_repairs_counts_once_and_a_double_report_is_no_failure(rec
     store.set_status(store.get("incidents", name), crd.UNRESOLVED, "fix refused: container already runs that image")
     out = records.list_incidents()
     assert (out["notFixed"], out["duplicates"], out["appsStillNotFixed"]) == (3, 1, ["a"])
+
+
+def test_the_summary_names_only_apps_that_are_broken_and_still_there(config, store):
+    problem(store, "fixed", source="llm")
+    for app in ("broken", "deleted", "unknown"):
+        problem(store, app, source="llm", phase=crd.UNRESOLVED, fix=crd.RECOMMENDED, action=None)
+
+    class Kube:
+        def get(self, kind, name, namespace):
+            if name != "broken":
+                raise KubectlError("Error from server (NotFound)" if name == "deleted" else "timeout")
+    out = RecordTools(config, store, Kube()).list_incidents()
+    assert out["appsStillNotFixed"] == ["broken", "unknown"] and out["notFixedButDeletedSince"] == ["deleted"]
+    assert out["summary"] == ("Last 24 hours: 0 times fixed without asking anybody, 1 times fixed after "
+                              "a person approved (fixed). "
+                              "Apps still not fixed (2): broken, unknown.")
+
+
+def test_the_summary_names_each_fixed_app_once_and_only_a_few(records, store):
+    for app in ("a", "a", "b", "c", "d", "e", "f", "g"):
+        problem(store, app, source="kb")
+    assert "8 times fixed without asking anybody (" in records.list_incidents()["summary"]
+    assert " and 2 more)" in records.list_incidents()["summary"]
 
 
 def test_repeats_are_one_problem_newest_first_and_old_ones_are_left_out(records, store):
