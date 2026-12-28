@@ -171,7 +171,7 @@ If every pod's log is already in Elasticsearch, set `AIOPS_ES_URL`. When a pod f
 
 It is an extra, not a dependency. If Elasticsearch is down, slow, or its newest log is more than 2 minutes old, the Incident opens without it and `relatedLogsNote` says why. The age check is there because a full Elasticsearch disk stops new logs while searches still succeed, so you would be reading the past.
 
-Results on a separate 3-node test cluster with `qwen3.5:4b`. Each fault was captured at 7 different times, and the same snapshot was judged twice. I read every answer, because a keyword match can't tell "the disk is full" from "the full disk is unrelated":
+Results on a separate 3-node test cluster with `qwen3.5:4b`. Each fault was captured at 7 different times, and the same snapshot was judged twice. The answers were marked by reading them, because a keyword match can't tell "the disk is full" from "the full disk is unrelated":
 
 | Fault | Named the real cause without | With |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ What this does not show:
 - It ran on the test cluster only. It is not switched on in the home lab, and the kagent path was not tested with it.
 - Right after Elasticsearch recovers from an outage, new logs arrive before the ones that were held back. A search in those minutes passes the age check and can still miss the cause. This happened once in testing.
 
-`experiments/related-logs/` has the faults and the comparison script.
+`experiments/related-logs/` has the faults, the comparison script and all 42 answers.
 
 ## Metrics and dashboard
 
