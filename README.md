@@ -171,13 +171,15 @@ If every pod's log is already in Elasticsearch, set `AIOPS_ES_URL`. When a pod f
 
 It is an extra, not a dependency. If Elasticsearch is down, slow, or its newest log is more than 2 minutes old, the Incident opens without it and `relatedLogsNote` says why. The age check is there because a full Elasticsearch disk stops new logs while searches still succeed, so you would be reading the past.
 
-Results on a separate 3-node test cluster with `qwen3.5:4b`. Each fault was captured at 6 different times, and the same snapshot was judged twice:
+Results on a separate 3-node test cluster with `qwen3.5:4b`. Each fault was captured at 7 different times, and the same snapshot was judged twice. I read every answer, because a keyword match can't tell "the disk is full" from "the full disk is unrelated":
 
 | Fault | Named the real cause without | With |
 | --- | --- | --- |
-| `web` fails because `db`'s disk is full | 0/6 | 6/6 |
-| `api` fails because `auth`'s signing key expired | 0/6 | 6/6 |
-| `worker` fails because `queue` is out of connections | 0/6 | 5/6 |
+| `web` fails because `db`'s disk is full | 0/7 | 6/7 |
+| `api` fails because `auth`'s signing key expired | 0/7 | 7/7 |
+| `worker` fails because `queue` is out of connections | 0/7 | 6/7 |
+
+Of the two misses, one only said the queue was overloaded. The other saw the disk error and decided it was unrelated. Without the extra logs the model often guessed, for example that `DATABASE_URL` was not set.
 
 Two more pods were broken by their own settings, to see whether the extra logs mislead the model. They didn't: the bad JSON file was named every time, and the right probe path was proposed every time the model answered. The judge did reject that right fix in some snapshots, both with and without the extra logs.
 
