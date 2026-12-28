@@ -148,7 +148,7 @@ class Decider:
         diag = self.llm.analyze(issue, LLMInput(
             logs=ctx.logs, previous_logs=ctx.previous_logs, events=ctx.events,
             deployment_yaml=json.dumps(dep.get("spec", {}), ensure_ascii=False) if dep else "",
-            web_results=web,
+            related_logs=(ekube.evidence.get("relatedLogs") or ""), web_results=web,
             allowed_actions=actions.allowed_for(issue.symptom) if self.config.llm_auto_fix else ()))
         trace["llm"] = None if diag is None else {
             "rootCause": diag.root_cause, "action": diag.proposed_action, "params": diag.action_params,

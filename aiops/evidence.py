@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from . import logsearch
 from .config import Config
 from .kube import KubeClient, container_from_deployment
 from .models import PodIssue
@@ -50,7 +51,7 @@ def container_summary(container: Optional[dict]) -> dict:
 
 
 def collect(kube: KubeClient, issue: PodIssue, deployment_name: Optional[str],
-            deployment: Optional[dict], config: Config) -> dict[str, Any]:
+            deployment: Optional[dict], config: Config, related: bool = True) -> dict[str, Any]:
     needs_logs = issue.symptom.value in {"CrashLoopBackOff", "Failed", "NotReady"}
     logs = previous = events = ""
     if needs_logs:
@@ -58,13 +59,18 @@ def collect(kube: KubeClient, issue: PodIssue, deployment_name: Optional[str],
         previous = kube.pod_logs(issue.namespace, issue.pod, issue.container, previous=True)
     events = kube.pod_events(issue.namespace, issue.pod)
     container = container_from_deployment(deployment, issue.container) if deployment else None
-    return {
+    found = {
         "logs": redact(_tail(logs, config.evidence_log_lines)),
         "previousLogs": redact(_tail(previous, config.evidence_log_lines)),
         "events": redact(_tail(events, 30)),
         "container": container_summary(container),
         "podIP": (issue.raw or {}).get("status", {}).get("podIP", ""),
     }
+    if related and needs_logs and config.es_url:
+        text, note = logsearch.related_errors(config, issue.namespace, issue.pod, deployment_name, logs or previous)
+        found["relatedLogs"] = redact(text)
+        found["relatedLogsNote"] = note
+    return found
 
 
 class EvidenceKube:

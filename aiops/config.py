@@ -111,6 +111,16 @@ class Config:
     # of our own LLM call, and the MCP server hands approved fixes to the repair agent.
     handoff: str = ""
 
+    # --- Related logs from Elasticsearch (optional, off without a URL) ---
+    es_url: str = ""  # e.g. https://lab-es-http.elastic.svc:9200
+    es_index: str = "logs-k3s-default"
+    es_user: str = ""
+    es_password: str = ""
+    es_ca: str = ""  # CA file for https
+    es_timeout_seconds: int = 5
+    es_window_minutes: int = 5  # how far back to look for errors in other pods
+    es_max_age_seconds: int = 120  # newest log older than this: don't trust the answer
+
     # --- Dashboard ---
     dashboard_host: str = "127.0.0.1"  # use 0.0.0.0 in-cluster
     dashboard_port: int = 8080
@@ -173,6 +183,14 @@ class Config:
             console_url=os.getenv("AIOPS_CONSOLE_URL", "").rstrip("/"),
             outcome_retention_days=_env_int("AIOPS_OUTCOME_RETENTION_DAYS", 365),
             handoff=os.getenv("AIOPS_HANDOFF", "").strip().lower(),
+            es_url=os.getenv("AIOPS_ES_URL", "").rstrip("/"),
+            es_index=os.getenv("AIOPS_ES_INDEX", "logs-k3s-default"),
+            es_user=os.getenv("AIOPS_ES_USER", ""),
+            es_password=os.getenv("AIOPS_ES_PASSWORD", ""),
+            es_ca=os.getenv("AIOPS_ES_CA", ""),
+            es_timeout_seconds=_env_int("AIOPS_ES_TIMEOUT", 5),
+            es_window_minutes=_env_int("AIOPS_ES_WINDOW", 5),
+            es_max_age_seconds=_env_int("AIOPS_ES_MAX_AGE", 120),
             dashboard_host=os.getenv("AIOPS_DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=_env_int("AIOPS_DASHBOARD_PORT", 8080),
         )

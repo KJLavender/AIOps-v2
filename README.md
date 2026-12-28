@@ -163,6 +163,32 @@ Calibrating the scores (for example with Platt scaling or isotonic regression) n
 - `python -m agents.outcomes` prints how often fixes worked per source, how often applied LLM fixes worked in each confidence band, and the Brier score of the LLM's confidence (0 is perfect, lower is better). The console shows the same summary.
 - The nightly simulation also reports a Brier score per prompt variant: for each case where the LLM proposed a fix, its confidence against whether that fix was acceptable.
 
+## Errors from other pods (Elasticsearch)
+
+`kubectl logs` shows one pod at a time, so an Incident used to contain only the failing pod's own log. That is not enough when the pod is just a victim: `web` says "db returned HTTP 500", and the reason, a full disk, is in `db`'s log. `db` itself is still Running, so nothing points there.
+
+If every pod's log is already in Elasticsearch, set `AIOPS_ES_URL`. When a pod fails, the monitor then searches the same namespace for errors other pods logged in the last 5 minutes and adds up to 4 pods, 3 lines each, to the Incident. Diagnose does the same job as before with more to read. The monitor only needs a read-only Elasticsearch user.
+
+It is an extra, not a dependency. If Elasticsearch is down, slow, or its newest log is more than 2 minutes old, the Incident opens without it and `relatedLogsNote` says why. The age check is there because a full Elasticsearch disk stops new logs while searches still succeed, so you would be reading the past.
+
+Results on a separate 3-node test cluster with `qwen3.5:4b`. Each fault was captured at 6 different times, and the same snapshot was judged twice:
+
+| Fault | Named the real cause without | With |
+| --- | --- | --- |
+| `web` fails because `db`'s disk is full | 0/6 | 6/6 |
+| `api` fails because `auth`'s signing key expired | 0/6 | 6/6 |
+| `worker` fails because `queue` is out of connections | 0/6 | 5/6 |
+
+Two more pods were broken by their own settings, to see whether the extra logs mislead the model. They didn't: the bad JSON file was named every time, and the right probe path was proposed every time the model answered. The judge did reject that right fix in some snapshots, both with and without the extra logs.
+
+What this does not show:
+
+- These are three faults written for the test, and in each one the failing pod's log names the service it was calling. Real logs are often less clear.
+- It ran on the test cluster only. It is not switched on in the home lab, and the kagent path was not tested with it.
+- Right after Elasticsearch recovers from an outage, new logs arrive before the ones that were held back. A search in those minutes passes the age check and can still miss the cause. This happened once in testing.
+
+`experiments/related-logs/` has the faults and the comparison script.
+
 ## Metrics and dashboard
 
 ![Grafana dashboard](docs/images/grafana-v2.png)
@@ -230,6 +256,9 @@ All agents read the same set of environment variables.
 | `AIOPS_RETENTION_DAYS` | `7` | monitor | Delete finished incidents after this many days |
 | `AIOPS_EVIDENCE_LOG_LINES` | `80` | monitor | Log lines saved as evidence |
 | `AIOPS_IMAGE_FALLBACKS` / `AIOPS_ENV_DEFAULTS` | none | diagnose, repair | Values the operator approves |
+| `AIOPS_ES_URL` / `AIOPS_ES_INDEX` | none / see `config.py` | monitor | Elasticsearch with every pod's logs; empty = off |
+| `AIOPS_ES_USER` / `AIOPS_ES_PASSWORD` / `AIOPS_ES_CA` | none | monitor | Read-only login; CA file |
+| `AIOPS_ES_WINDOW` / `AIOPS_ES_MAX_AGE` / `AIOPS_ES_TIMEOUT` | `5` / `120` / `5` | monitor | Minutes to search; oldest acceptable newest log (s); request timeout (s) |
 | `AIOPS_LLM_ENABLED` / `AIOPS_OLLAMA_ENDPOINT` / `AIOPS_OLLAMA_MODEL` | `false` / `http://localhost:11434` / `llama3` | diagnose | The LLM |
 | `AIOPS_WEB_SEARCH` / `AIOPS_LLM_AUTO_FIX` | `false` | diagnose | Web search; let the LLM propose actions from the list |
 | `AIOPS_JUDGE` / `AIOPS_JUDGE_MIN_SCORE` | `true` / `0.7` | diagnose | The LLM judge |
@@ -249,7 +278,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 186 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 197 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 5 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -474,6 +503,7 @@ aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, 
 crds/        Incident, Remediation, Lesson, Outcome
 deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog
              kagent/: kagent on a kind cluster (up.sh) or the home lab (home-lab.sh); 70/71 for both together, 80-helper.yaml for questions
+experiments/ related-logs/: faults and script for the Elasticsearch comparison
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```
 

@@ -18,6 +18,7 @@ class LLMInput:
     describe: str = ""
     deployment_yaml: str = ""
     container_spec: str = ""
+    related_logs: str = ""  # errors other pods logged at the same time
     web_results: str = ""  # untrusted: search hits for the error
     allowed_actions: tuple[str, ...] = ()  # catalog the model may pick from
 

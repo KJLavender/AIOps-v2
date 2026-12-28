@@ -325,7 +325,7 @@ class FixTools:
                                       issue.container, self.config, source="llm")
         except actions.UnsafeAction as exc:
             raise Refused(str(exc)) from None
-        evidence = collect(self.kube, issue, target.deployment_name, target.deployment, self.config)
+        evidence = collect(self.kube, issue, target.deployment_name, target.deployment, self.config, related=False)
         problem = self.judge.evidence_problem(issue, action, evidence["events"],
                                               evidence["previousLogs"] or evidence["logs"])
         if problem:

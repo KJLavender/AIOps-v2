@@ -163,6 +163,32 @@ LLM 會替自己的答案報一個信心分數，評審也會打三項分數。�
 - `python -m agents.outcomes` 會列出各來源的修法成功了幾次、各信心區間裡被套用的 LLM 修法成功率，以及 LLM 信心分數的 Brier 分數（0 是完美，越低越好）。console 上也看得到同樣的摘要。
 - 每晚的模擬也會替每個 prompt 版本算 Brier 分數：只要 LLM 提出了修法，就拿它的信心分數跟「這個修法該不該做」對照。
 
+## 其他 pod 的錯誤（Elasticsearch）
+
+`kubectl logs` 一次只能看一個 pod，所以以前 Incident 裡只有出事那個 pod 自己的 log。如果它只是被別人拖累，這樣就不夠：`web` 只會說「db returned HTTP 500」，真正的原因（硬碟滿了）寫在 `db` 的 log 裡。而 `db` 自己還是 Running，看不出它有問題。
+
+如果所有 pod 的 log 都已經收進 Elasticsearch，設定 `AIOPS_ES_URL` 就能用。pod 出事時，monitor 會搜尋同一個 namespace 裡其他 pod 最近 5 分鐘的錯誤，最多挑 4 個 pod、每個 3 行，放進 Incident。Diagnose 做的事跟以前一樣，只是看得到的資料變多。monitor 只需要唯讀的 Elasticsearch 帳號。
+
+這是加分項，不是必要條件。Elasticsearch 掛掉、太慢，或最新一筆 log 超過 2 分鐘前，Incident 照樣會開，只是不帶這些 log，原因會寫在 `relatedLogsNote`。會檢查時間，是因為 Elasticsearch 硬碟滿的時候，新 log 寫不進去，搜尋卻還是成功，看到的其實是舊資料。
+
+以下是在另一個 3 個 node 的測試叢集、用 `qwen3.5:4b` 跑的結果。每種故障在 6 個不同時間點各抓一次證據，同一份證據判斷兩次：
+
+| 故障 | 沒接時說出真正原因 | 接了之後 |
+| --- | --- | --- |
+| `db` 硬碟滿，`web` 跟著掛 | 0/6 | 6/6 |
+| `auth` 的簽章金鑰過期，`api` 跟著掛 | 0/6 | 6/6 |
+| `queue` 連線數用完，`worker` 跟著掛 | 0/6 | 5/6 |
+
+另外有兩個 pod 是自己的設定寫錯，用來看多出來的 log 會不會誤導模型。結果沒有：壞掉的 JSON 檔每次都有說中，probe 路徑只要模型有回答，每次也都提出正確的修法。不過評審在某些快照會擋掉這個正確的修法，有沒有接都會發生。
+
+這個結果沒有證明的事：
+
+- 三種故障都是為了測試寫的，而且出事 pod 的 log 都有寫出它在呼叫哪個服務。真實的 log 常常沒這麼清楚。
+- 只在測試叢集跑過，home lab 還沒有開啟，也沒有測過搭配 kagent 的流程。
+- Elasticsearch 剛恢復時，新的 log 會比之前卡住的那批先到。這幾分鐘去搜尋，時間檢查會通過，但還是可能漏掉真正的原因。測試時遇過一次。
+
+故障和比較用的程式在 `experiments/related-logs/`。
+
 ## 指標與儀表板
 
 ![Grafana dashboard](docs/images/grafana-v2.png)
@@ -230,6 +256,9 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 | `AIOPS_RETENTION_DAYS` | `7` | monitor | 已結案的 incident 保留幾天 |
 | `AIOPS_EVIDENCE_LOG_LINES` | `80` | monitor | 存成證據的 log 行數 |
 | `AIOPS_IMAGE_FALLBACKS` / `AIOPS_ENV_DEFAULTS` | 無 | diagnose、repair | 營運者核可的值 |
+| `AIOPS_ES_URL` / `AIOPS_ES_INDEX` | 無 / 見 `config.py` | monitor | 收了所有 pod log 的 Elasticsearch；空白代表不用 |
+| `AIOPS_ES_USER` / `AIOPS_ES_PASSWORD` / `AIOPS_ES_CA` | 無 | monitor | 唯讀帳號；CA 檔 |
+| `AIOPS_ES_WINDOW` / `AIOPS_ES_MAX_AGE` / `AIOPS_ES_TIMEOUT` | `5` / `120` / `5` | monitor | 往前搜尋幾分鐘；最新一筆 log 最多可以多舊（秒）；逾時（秒） |
 | `AIOPS_LLM_ENABLED` / `AIOPS_OLLAMA_ENDPOINT` / `AIOPS_OLLAMA_MODEL` | `false` / `http://localhost:11434` / `llama3` | diagnose | LLM |
 | `AIOPS_WEB_SEARCH` / `AIOPS_LLM_AUTO_FIX` | `false` | diagnose | 網路搜尋；讓 LLM 從清單中提出修復動作 |
 | `AIOPS_JUDGE` / `AIOPS_JUDGE_MIN_SCORE` | `true` / `0.7` | diagnose | LLM 評審 |
@@ -249,7 +278,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 186 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 197 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 5 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -474,6 +503,7 @@ aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、gu
 crds/        Incident、Remediation、Lesson、Outcome
 deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog
              kagent/：在 kind（up.sh）或 home lab（home-lab.sh）上跑 kagent；70、71 是兩邊合在一起，80-helper.yaml 給人問問題
+experiments/ related-logs/：Elasticsearch 前後比較用的故障和程式
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ```
 
