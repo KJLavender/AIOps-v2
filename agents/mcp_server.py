@@ -26,6 +26,7 @@ from typing import Any, Optional
 
 import anyio
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.tools import Tool
 from mcp.server.transport_security import TransportSecuritySettings
 
 from aiops import crd
@@ -42,32 +43,42 @@ the server works out the symptom, the Deployment and the exact change itself.
 A refused call is final for that input: read `reason` and do not retry it unchanged."""
 
 
-def build(tools: FixTools, records: Optional[RecordTools] = None) -> MCPServer:
-    server = MCPServer("aiops", instructions=INSTRUCTIONS)
+def _tool(fn: Any) -> Tool:
+    """Tell the model `params` is required, so it doesn't leave it out. A call without it still
+    gets through: FixTools answers with what is missing, which helps more than a schema error."""
+    tool = Tool.from_function(fn)
+    if "params" in tool.parameters["properties"]:
+        tool.parameters["properties"]["params"] = {"type": "object", "additionalProperties": {"type": "string"}}
+        tool.parameters["required"].append("params")
+    return tool
 
-    @server.tool()
+
+def build(tools: FixTools, records: Optional[RecordTools] = None) -> MCPServer:
     async def inspect_workload(namespace: str, pod: str) -> dict[str, Any]:
         """Read-only. Report what is wrong with a pod: symptom, owning Deployment,
         the actions allowed for that symptom (with example params), and redacted
         evidence (log tail, events, container spec)."""
         return await anyio.to_thread.run_sync(tools.inspect_workload, namespace, pod)
 
-    @server.tool()
     async def check_fix(namespace: str, pod: str, action: str,
                         params: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """Read-only dry run. Say whether `action` with `params` would be accepted
-        for this pod and what exactly it would change, or why it is refused."""
+        for this pod and what exactly it would change, or why it is refused.
+        `params` is {} for an action that takes none."""
         return await anyio.to_thread.run_sync(tools.check_fix, namespace, pod, action, params)
 
-    @server.tool()
     async def apply_fix(namespace: str, pod: str, action: str,
                         params: Optional[dict[str, str]] = None, reason: Optional[str] = None) -> dict[str, Any]:
         """Change the cluster. Re-check the fix against the live Deployment, patch it,
         wait until the pods are Running, Ready and stable, and roll back if not.
+        `params`: the same ones check_fix accepted; the person approving sees them.
         `reason`: one sentence for the person approving - the evidence that this is the cause.
         Can take several minutes. `result` is validated, rolled_back, refused,
         not_applied, pending, dry_run, patch_failed or rollback_failed."""
         return await anyio.to_thread.run_sync(tools.apply_fix, namespace, pod, action, params, reason)
+
+    server = MCPServer("aiops", instructions=INSTRUCTIONS,
+                       tools=[_tool(inspect_workload), _tool(check_fix), _tool(apply_fix)])
 
     if records is None:
         return server

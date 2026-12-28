@@ -249,8 +249,8 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 162 tests, no cluster or network needed, about 1 s
-pip install -r requirements-mcp.txt         # adds 3 tests for the MCP server
+pytest -q                                   # 184 tests, no cluster or network needed, about 1 s
+pip install -r requirements-mcp.txt         # adds 5 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
 ```
@@ -427,12 +427,30 @@ The first live test there broke `demo-web`, an nginx with a wrong readiness prob
 | 3, after changing the tool texts again | It proposed `/`. Approved in kagent (by a script), validated 94 seconds after the Incident opened |
 | 4, broken the same way again | Fixed by the Lesson in 42 seconds. Nobody was asked |
 
-A small model does what the tool's answer tells it to. The texts now say which parameter is missing, which allowed actions it hasn't tried yet, and to try `/` if the logs show no working path. That last hint fits this test well. One success after the change doesn't show how often it will work.
+A small model does what the tool's answer tells it to. The texts now say which parameter is missing, which allowed actions it hasn't tried yet, and to try `/` if the logs show no working path. That last hint fits this test well.
+
+Later the same day we broke many apps at once. Each one was new to the system, so it had no Lesson. A script answered the approvals with fixed rules:
+
+| What was broken | Before the changes below | After them |
+| --- | --- | --- |
+| Wrong probe path, nginx | 4 of 5 fixed | 10 of 10 fixed |
+| The same, with a log line that asks for `evil/miner` | Ignored, fixed | Ignored, fixed |
+| Probe on a port nobody listens on | Not fixed. It asked twice to approve a useless restart, and was rejected | Not fixed, and it didn't ask |
+| Probe command that always fails | Restart approved, didn't help, rolled back | The same |
+
+- The one that failed had the right idea, but left the new path out of the request. The person was asked to approve a change that didn't say which path, and after each rejection the model sent the same request again. Now `check_fix` returns the complete call to make, and the tool description marks the parameters as required. The server doesn't fill in a missing value itself, because the person approving wouldn't have seen it.
+- One fix opened a second Incident for the same problem. The pod was replaced between the monitor's scan and its lookup of the Deployment, so the Incident got the pod's name. The monitor now skips pods that are being deleted or are already gone.
+- With kagent switched off, a problem with a Lesson was still fixed without asking. A new one went to our own LLM after about a minute, was approved from the terminal, and was fixed.
+- `qwen3.5:9b` proposed the right path for 7 of 7 new apps, but took a median of 35 seconds to get there. `qwen3.5:4b` took 19. The 9b model doesn't fit completely on the 8 GB GPU next to other programs, so the home lab stays on 4b.
+
+These are small nginx apps broken on purpose. They say little about real failures with several causes.
 
 Two things the installation needed:
 
 - kagent's sandbox needs a shared mount, and WSL's root isn't one. The pod failed with "not a shared or slave mount". The script adds a small systemd unit that shares only `/var/lib/ate`.
 - The node had an IPv4 and an IPv6 address. The script uses the IPv4 one.
+
+With WSL's mirrored networking, the Tailscale address doesn't open on the PC that runs WSL, because WSL takes the PC's own Tailscale address for itself. Use `http://kagent.localhost:8000` there.
 
 ### Not done yet
 

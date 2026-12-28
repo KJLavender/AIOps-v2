@@ -9,6 +9,7 @@ from agents.validate import ValidateAgent, lesson_name
 from aiops import actions, crd
 from aiops.evidence import EvidenceKube, container_summary, redact
 from aiops.judge import Judge, Verdict
+from aiops.kube import KubectlError
 from aiops.llm import LLMAnalyzer, NullAnalyzer
 from aiops.models import Diagnosis, DiagnosisSource, PodIssue, Symptom, ValidationResult
 
@@ -130,6 +131,26 @@ def test_two_broken_pods_of_one_deployment_open_one_incident(config, store):
                                   for name in ("web-1", "web-2")]
     mon.step()
     assert len(store.list("incidents")) == 1
+
+
+def test_a_pod_replaced_during_the_scan_gets_no_incident_of_its_own(config, store):
+    # Seen on the home lab: a fix replaced the pod between the scan and the owner lookup.
+    gone = type("K", (), {"get_owner_deployment": lambda s, ns, pod: (None, None)})()
+    def get(kind, name, namespace): raise KubectlError("NotFound")
+    gone.get = get
+    mon = Monitor(config, kube=gone, store=store)
+    mon.collector.scan = lambda: [PodIssue("demo", "web-1", "app", Symptom.NOT_READY, "not ready")]
+    mon.step()
+    assert store.list("incidents") == []
+
+
+def test_a_pod_without_a_deployment_still_gets_an_incident(config, store):
+    kube = type("K", (), {"get_owner_deployment": lambda s, ns, pod: (None, None), "get": lambda s, *a: {},
+                          "pod_logs": lambda s, *a, **k: "", "pod_events": lambda s, *a: ""})()
+    mon = Monitor(config, kube=kube, store=store)
+    mon.collector.scan = lambda: [PodIssue("demo", "lone", "app", Symptom.NOT_READY, "not ready")]
+    mon.step()
+    assert [i["spec"]["key"] for i in store.list("incidents")] == ["demo/lone/NotReady"]
 
 
 # --- restarts ------------------------------------------------------------------

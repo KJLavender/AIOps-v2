@@ -136,6 +136,14 @@ def test_check_fix_describes_change_without_patching(config):
     kube = FakeKube()
     out = tools(config, kube).check_fix("demo", "web-abc", "set_readiness_probe_path", {"path": "/"})
     assert out["ok"] and "/healthz -> /" in out["change"]
+    assert '"params": {"path": "/"}' in out["next"]   # the whole call, so nothing gets lost
+    assert kube.patches == []
+
+
+def test_apply_without_the_parameter_changes_nothing_and_says_what_is_missing(config):
+    kube = FakeKube()
+    out = tools(config, kube).apply_fix("demo", "web-abc", "set_readiness_probe_path", {})
+    assert out["result"] == "refused" and '"path"' in out["reason"] and "check_fix" in out["next"]
     assert kube.patches == []
 
 

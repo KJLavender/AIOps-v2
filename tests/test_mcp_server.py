@@ -53,7 +53,14 @@ def test_apply_fix_schema_has_no_symptom_or_patch_argument():
     server = build(RecordingTools())
     tool = next(t for t in run(server.list_tools) if t.name == "apply_fix")
     assert set(tool.input_schema["properties"]) == {"namespace", "pod", "action", "params", "reason"}
-    assert set(tool.input_schema["required"]) == {"namespace", "pod", "action"}
+    assert set(tool.input_schema["required"]) == {"namespace", "pod", "action", "params"}
+
+
+def test_a_call_without_params_still_gets_our_answer():
+    # The schema says required; the answer to a model that forgets it should say what is missing.
+    tools = RecordingTools()
+    result = run(build(tools).call_tool, "apply_fix", {"namespace": "demo", "pod": "web-abc", "action": "x"})
+    assert not result.is_error and tools.calls == [("apply_fix", "demo", "web-abc", "x", None, None)]
 
 
 def test_calls_reach_fix_tools_and_return_structured_results():

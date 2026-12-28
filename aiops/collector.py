@@ -46,6 +46,8 @@ class Collector:
 
     def analyze(self, pod: dict[str, Any]) -> Optional[PodIssue]:
         meta = pod.get("metadata", {})
+        if meta.get("deletionTimestamp"):
+            return None  # on its way out, e.g. replaced by a fix a moment ago
         status = pod.get("status", {})
         namespace = meta.get("namespace", "default")
         name = meta.get("name", "")

@@ -11,7 +11,7 @@ from typing import Optional
 from aiops import crd, evidence
 from aiops.collector import Collector
 from aiops.config import Config
-from aiops.kube import KubeClient
+from aiops.kube import KubeClient, KubectlError
 from aiops.metrics import METRICS
 from aiops.models import PodIssue
 
@@ -48,6 +48,8 @@ class Monitor:
 
         for issue in self.collector.scan():
             deployment_name, deployment = self.kube.get_owner_deployment(issue.namespace, issue.pod)
+            if not deployment_name and self._gone(issue):
+                continue
             workload = deployment_name or issue.pod
             key = issue_key(issue.namespace, workload, issue.symptom.value)
             fp = fingerprint(issue, deployment)
@@ -57,6 +59,15 @@ class Monitor:
             latest[key] = self.open_incident(issue, key, deployment_name, deployment, fp)
         self.prune(incidents)
         self.bookkeeping()
+
+    def _gone(self, issue: PodIssue) -> bool:
+        """A pod replaced since the scan has no owner to look up. Without this check it got an
+        Incident of its own, under the pod's name, while the Deployment was being fixed."""
+        try:
+            self.kube.get("pod", issue.pod, issue.namespace)
+            return False
+        except KubectlError:
+            return True  # gone, or the API didn't answer: the next scan is seconds away
 
     def bookkeeping(self) -> None:
         """Reject unanswered approval requests; copy finished Remediations into Outcomes."""

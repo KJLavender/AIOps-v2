@@ -147,8 +147,12 @@ class FixTools:
         except Refused as exc:
             return {**self._refused("check", namespace, pod, exc, action=action),
                     "next": AFTER_REFUSED_CHECK.format(others=self._others(namespace, pod, action))}
+        # Spelled out in full: the 4b model dropped `params` on the way from here to apply_fix,
+        # so a person was asked to approve a path change that didn't say which path.
+        call = {"namespace": namespace, "pod": pod, "action": action, "params": _clean_params(params)}
         return {"ok": True, "deployment": target.deployment_name, "change": plan.summary,
-                "note": "apply_fix re-checks all of this against the live cluster"}
+                "note": "apply_fix re-checks all of this against the live cluster",
+                "next": f"To make this change, call apply_fix with {json.dumps(call)} and your reason."}
 
     def apply_fix(self, namespace: str, pod: str, action: str,
                   params: Optional[dict] = None, reason: Optional[str] = None) -> dict[str, Any]:
@@ -158,6 +162,9 @@ class FixTools:
             result = self._apply(namespace, pod, action, params)
         if result.get("result") != "refused":
             result["next"] = AFTER_APPLY
+        elif result.get("missing"):
+            # Never filled in here: the person approved a request that didn't show the value.
+            result["next"] = "Nothing was changed. Call check_fix with this parameter filled in, then apply_fix."
         return result
 
     def _apply(self, namespace: str, pod: str, action: str, params: Optional[dict]) -> dict[str, Any]:
@@ -345,7 +352,8 @@ class FixTools:
     @staticmethod
     def _refused(tool: str, namespace: Any, pod: Any, exc: Refused, action: Any = None) -> dict[str, Any]:
         log.info("%s %s/%s %s refused: %s", tool, namespace, pod, action or "", exc)
-        return {"ok": False, "result": "refused", "reason": str(exc)}
+        return {"ok": False, "result": "refused", "reason": str(exc),
+                **({"missing": True} if isinstance(exc, MissingParam) else {})}
 
 
 def _clean_params(params: Any) -> dict[str, str]:

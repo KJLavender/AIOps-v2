@@ -149,3 +149,13 @@ def test_new_pod_briefly_pending_is_not_an_issue():
 def test_pod_pending_past_grace_is_an_issue():
     assert _analyze(_pending(300))[0].symptom == Symptom.PENDING
     assert _analyze(_pending(300, {"reason": "ContainerCreating"}))[0].symptom == Symptom.CONTAINER_CREATING
+
+
+def test_a_pod_being_deleted_is_not_an_issue():
+    pod = {"metadata": {"namespace": "aiops-demo", "name": "old", "deletionTimestamp": "2026-12-28T00:22:03Z"},
+           "status": {"phase": "Running", "containerStatuses": [
+               {"name": "app", "restartCount": 0, "ready": False,
+                "state": {"running": {"startedAt": "2026-12-28T00:00:00Z"}}}]}}
+    assert _analyze(pod) == []
+    del pod["metadata"]["deletionTimestamp"]
+    assert len(_analyze(pod)) == 1
