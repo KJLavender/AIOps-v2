@@ -8,10 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from aiops import crd, evidence
+from aiops import casebook, crd, evidence
 from aiops.collector import Collector
 from aiops.config import Config
-from aiops.kube import KubeClient, KubectlError
+from aiops.kube import KubeClient, KubectlError, container_from_deployment
 from aiops.metrics import METRICS
 from aiops.models import PodIssue
 
@@ -30,12 +30,20 @@ def fingerprint(issue: PodIssue, deployment: Optional[dict]) -> str:
     return crd.short_hash(f"{issue.namespace}/{generation}/{issue.symptom.value}")
 
 
+def _healthy(deployment: dict) -> bool:
+    """Every replica runs the newest spec and is available."""
+    status, wanted = deployment.get("status") or {}, (deployment.get("spec") or {}).get("replicas", 1)
+    return (wanted > 0 and status.get("observedGeneration") == deployment["metadata"].get("generation")
+            and status.get("updatedReplicas") == status.get("availableReplicas") == status.get("replicas") == wanted)
+
+
 class Monitor:
     def __init__(self, config: Config, kube: KubeClient, store: crd.Store) -> None:
         self.config = config
         self.kube = kube
         self.store = store
         self.collector = Collector(kube, config)
+        self._in_casebook: set[str] = set()
 
     def step(self) -> None:
         incidents = self.store.list("incidents")
@@ -59,6 +67,8 @@ class Monitor:
             latest[key] = self.open_incident(issue, key, deployment_name, deployment, fp)
         self.prune(incidents)
         self.bookkeeping()
+        if casebook.enabled(self.config):
+            self.fill_casebook(incidents, latest)
 
     def _gone(self, issue: PodIssue) -> bool:
         """A pod replaced since the scan has no owner to look up. Without this check it got an
@@ -80,6 +90,48 @@ class Monitor:
         outcomes.prune(self.store, stored, self.config.outcome_retention_days)
         METRICS.set("aiops_outcomes", len(known))
 
+    def fill_casebook(self, incidents: list[dict], latest: dict[str, dict]) -> None:
+        """Copy finished repairs to Elasticsearch. What fails to save is tried again next loop,
+        so an Elasticsearch outage shorter than the Incident retention loses nothing."""
+        by_name = {i["metadata"]["name"]: i for i in incidents}
+        for rem in self.store.list("remediations"):
+            name = rem["metadata"]["name"]
+            outcome = outcomes.outcome_spec(rem)
+            if outcome is None or name in self._in_casebook or name not in by_name:
+                continue
+            if outcome["result"] not in casebook.KNOWN:  # never tried, so it proves nothing
+                continue
+            doc = casebook.case(by_name[name], result=outcome["result"], source=outcome["source"],
+                                fix=casebook.fix_text(outcome["action"], outcome["params"]),
+                                root_cause=rem["spec"].get("rootCause", ""))
+            if not casebook.save(self.config, doc):
+                return
+            self._in_casebook.add(name)
+        for inc in latest.values():
+            if crd.phase(inc) == crd.UNRESOLVED and not self._learn_from_person(inc):
+                return
+
+    def _learn_from_person(self, inc: dict) -> bool:
+        """AIOps gave up, then somebody changed the Deployment and it is healthy now: remember what
+        they changed. -> False when Elasticsearch did not take it."""
+        target = inc["spec"]["target"]
+        before = (inc["spec"].get("evidence") or {}).get("container")
+        if not target.get("deployment") or not before:
+            return True
+        try:
+            live = self.kube.get("deployment", target["deployment"], target["namespace"])
+        except KubectlError:
+            return True
+        container = container_from_deployment(live, target.get("container") or None)
+        changes = casebook.spec_changes(before, evidence.container_summary(container))
+        if not changes or not _healthy(live):
+            return True
+        fix = "; ".join(changes)[:300]
+        if not casebook.save(self.config, casebook.case(inc, result=casebook.BY_HAND, fix=fix, source="person")):
+            return False
+        self.store.set_status(inc, crd.RESOLVED, f"fixed by hand: {fix}")
+        return True
+
     def _should_open(self, last: Optional[dict], fp: str = "") -> bool:
         if last is None:
             return True
@@ -97,6 +149,10 @@ class Monitor:
 
     def open_incident(self, issue: PodIssue, key: str, deployment_name: Optional[str],
                       deployment: Optional[dict], fp: str = "") -> dict:
+        found = evidence.collect(self.kube, issue, deployment_name, deployment, self.config)
+        if casebook.enabled(self.config):
+            found["pastCases"], found["pastCasesNote"] = casebook.similar(
+                self.config, issue.symptom.value, found)
         spec = {
             "key": key,
             "fingerprint": fp,
@@ -105,7 +161,7 @@ class Monitor:
             "restartCount": issue.restart_count,
             "target": {"namespace": issue.namespace, "pod": issue.pod,
                        "container": issue.container or "", "deployment": deployment_name or ""},
-            "evidence": evidence.collect(self.kube, issue, deployment_name, deployment, self.config),
+            "evidence": found,
         }
         labels = {f"{crd.GROUP}/namespace": issue.namespace,
                   f"{crd.GROUP}/symptom": issue.symptom.value,

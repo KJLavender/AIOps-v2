@@ -65,6 +65,12 @@ does not contradict a later, different failure.
 
 --- Container spec ---
 {spec}
+{cases}"""
+
+# Our own verified records, unlike web results, so the judge may see them.
+_CASES = """
+--- Similar failures from our own verified records ---
+{lines}
 """
 
 
@@ -98,7 +104,7 @@ class Judge:
         return None
 
     def review(self, issue: PodIssue, diagnosis: Diagnosis, change: str,
-               events: str, logs: str, spec: str) -> Verdict:
+               events: str, logs: str, spec: str, past_cases: str = "") -> Verdict:
         action = diagnosis.proposed_action or ""
         problem = self.evidence_problem(issue, action, events, logs)
         if problem:
@@ -106,7 +112,8 @@ class Judge:
         raw = self._ask(_PROMPT.format(
             symptom=issue.symptom.value, root_cause=diagnosis.root_cause, action=action,
             params=json.dumps(diagnosis.action_params, ensure_ascii=False), change=change,
-            events=_tail(events, 2000), logs=_tail(logs, 1500), spec=spec[:2000]))
+            events=_tail(events, 2000), logs=_tail(logs, 1500), spec=spec[:2000],
+            cases=_CASES.format(lines=past_cases[:2000]) if past_cases else ""))
         if raw is None:
             return Verdict(False, reason="judge unavailable")
         scores = {}

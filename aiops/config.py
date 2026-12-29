@@ -114,6 +114,7 @@ class Config:
     # --- Related logs from Elasticsearch (optional, off without a URL) ---
     es_url: str = ""  # e.g. https://lab-es-http.elastic.svc:9200
     es_index: str = "logs-k3s-default"
+    es_cases_index: str = "aiops-cases"  # how earlier failures were fixed; "" turns it off
     es_user: str = ""
     es_password: str = ""
     es_ca: str = ""  # CA file for https
@@ -185,6 +186,7 @@ class Config:
             handoff=os.getenv("AIOPS_HANDOFF", "").strip().lower(),
             es_url=os.getenv("AIOPS_ES_URL", "").rstrip("/"),
             es_index=os.getenv("AIOPS_ES_INDEX", "logs-k3s-default"),
+            es_cases_index=os.getenv("AIOPS_ES_CASES_INDEX", "aiops-cases"),
             es_user=os.getenv("AIOPS_ES_USER", ""),
             es_password=os.getenv("AIOPS_ES_PASSWORD", ""),
             es_ca=os.getenv("AIOPS_ES_CA", ""),

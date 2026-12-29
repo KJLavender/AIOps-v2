@@ -167,7 +167,7 @@ Calibrating the scores (for example with Platt scaling or isotonic regression) n
 
 `kubectl logs` shows one pod at a time, so an Incident used to contain only the failing pod's own log. That is not enough when the pod is just a victim: `web` says "db returned HTTP 500", and the reason, a full disk, is in `db`'s log. `db` itself is still Running, so nothing points there.
 
-If every pod's log is already in Elasticsearch, set `AIOPS_ES_URL`. When a pod fails, the monitor then searches the same namespace for errors other pods logged in the last 5 minutes and adds up to 4 pods, 3 lines each, to the Incident. Diagnose does the same job as before with more to read. The monitor only needs a read-only Elasticsearch user.
+If every pod's log is already in Elasticsearch, set `AIOPS_ES_URL`. When a pod fails, the monitor then searches the same namespace for errors other pods logged in the last 5 minutes and adds up to 4 pods, 3 lines each, to the Incident. Diagnose does the same job as before with more to read. For this the monitor only needs a read-only Elasticsearch user.
 
 It is an extra, not a dependency. If Elasticsearch is down, slow, or its newest log is more than 2 minutes old, the Incident opens without it and `relatedLogsNote` says why. The age check is there because a full Elasticsearch disk stops new logs while searches still succeed, so you would be reading the past.
 
@@ -190,6 +190,41 @@ What this does not show:
 - Right after Elasticsearch recovers from an outage, new logs arrive before the ones that were held back. A search in those minutes passes the age check and can still miss the cause. This happened once in testing.
 
 `experiments/related-logs/` has the faults, the comparison script and all 42 answers.
+
+## How similar failures were fixed before (Elasticsearch)
+
+A Lesson only fits the same workload and symptom. When another app breaks the same way, the four agents used to start from zero, even if someone had already worked out the fix.
+
+With `AIOPS_ES_URL` set, the monitor now also keeps a casebook, the index `aiops-cases`:
+
+- Every fix that was applied is saved with its error text and whether it worked. A fix that was rolled back is saved too, as "did not work".
+- When the agents gave up and a person then changed the Deployment, the monitor compares it with what it looked like before. Once every replica is available, it saves the difference as a case and closes the Incident. Nobody has to write anything down.
+- A recommendation nobody tried is not saved. Otherwise the model would later read its own guess as proof.
+
+When a pod fails, the monitor searches the casebook across all workloads. The symptom has to be the same and at least 60% of the words in the error have to match; similar logs and images decide the order. This is plain keyword search (BM25), with no embeddings. Up to 3 cases go to the LLM as a hint. Nothing else changes: the action list, the judge, the approval, the pre-check and the rollback all still apply.
+
+Lessons stay in Kubernetes. They are applied without asking, so they have to be there when Elasticsearch is not.
+
+Tested on the 3-node test cluster with `qwen3.5:4b`, seven new apps per fault. The index held 30 real cases from the home lab, 27 of them nginx fixed with `/`, plus two that a person had just fixed on the test cluster. The model was asked twice about the same evidence:
+
+| Fault | Right answer | Without cases | With cases |
+| --- | --- | --- | --- |
+| Our own framework: health check is on `/-/ready`, the probe gets a 404 | `/-/ready` | 0/7 | 6/7 |
+| Exits with an in-house code, `E1207`; needs more memory | raise the limit to 128Mi or more | 4/7 | 7/7 |
+| nginx, same 404 | `/` | 7/7 | 7/7 |
+
+The one miss wrote `/-` instead of `/-/ready`. The pre-check would refuse that, but a person would have been asked first. In an earlier run each case was shown without its image, and two of the seven copied nginx's `/`.
+
+Fourteen more apps were broken in ways the casebook has nothing on: a probe on a port nothing listens on, and a probe command that can never succeed. The search found no similar case for any of them, so the answers stayed the same, and none of them reached the approval step.
+
+What this does not show:
+
+- The apps were written for the test. The first fault is one where the answer is only in the records, so it shows that the record is found and used, not how often that happens in real life.
+- Only changes to the Deployment are learned from a person. Freeing a disk or restarting another service leaves nothing to compare.
+- "A person changed it" really means "it changed and is healthy now". If two things changed at once, both are recorded.
+- It runs on the test cluster only, not on the home lab.
+
+`experiments/past-cases/` has the test apps, the comparison script and all 70 answers.
 
 ## Metrics and dashboard
 
@@ -259,6 +294,7 @@ All agents read the same set of environment variables.
 | `AIOPS_EVIDENCE_LOG_LINES` | `80` | monitor | Log lines saved as evidence |
 | `AIOPS_IMAGE_FALLBACKS` / `AIOPS_ENV_DEFAULTS` | none | diagnose, repair | Values the operator approves |
 | `AIOPS_ES_URL` / `AIOPS_ES_INDEX` | none / see `config.py` | monitor | Elasticsearch with every pod's logs; empty = off |
+| `AIOPS_ES_CASES_INDEX` | `aiops-cases` | monitor | Index for past cases; empty = off. The user needs `create_doc` and `read` on it |
 | `AIOPS_ES_USER` / `AIOPS_ES_PASSWORD` / `AIOPS_ES_CA` | none | monitor | Read-only login; CA file |
 | `AIOPS_ES_WINDOW` / `AIOPS_ES_MAX_AGE` / `AIOPS_ES_TIMEOUT` | `5` / `120` / `5` | monitor | Minutes to search; oldest acceptable newest log (s); request timeout (s) |
 | `AIOPS_LLM_ENABLED` / `AIOPS_OLLAMA_ENDPOINT` / `AIOPS_OLLAMA_MODEL` | `false` / `http://localhost:11434` / `llama3` | diagnose | The LLM |
@@ -280,7 +316,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 197 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 207 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 5 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -505,7 +541,7 @@ aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, 
 crds/        Incident, Remediation, Lesson, Outcome
 deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog
              kagent/: kagent on a kind cluster (up.sh) or the home lab (home-lab.sh); 70/71 for both together, 80-helper.yaml for questions
-experiments/ related-logs/: faults and script for the Elasticsearch comparison
+experiments/ related-logs/, past-cases/: faults and scripts for the two Elasticsearch comparisons
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```
 

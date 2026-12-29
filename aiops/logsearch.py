@@ -43,7 +43,9 @@ def build_query(namespace: str, workload: str, minutes: int) -> dict[str, Any]:
             "filter": [{"range": {"@timestamp": {"gte": f"now-{minutes}m"}}},
                        {"term": {"kubernetes.namespace_name": namespace}}],
             "must": [{"match": {"log": ERROR_WORDS}}],
-            "must_not": [{"regexp": {"kubernetes.pod_name": re.escape(workload) + "-[a-z0-9]+-[a-z0-9]{5}"}}],
+            # "source" marks Kubernetes events and k3s's own log; pods' logs don't have it.
+            "must_not": [{"regexp": {"kubernetes.pod_name": re.escape(workload) + "-[a-z0-9]+-[a-z0-9]{5}"}},
+                         {"exists": {"field": "source"}}],
         }},
         "aggs": {
             "pods": {"terms": {"field": "kubernetes.pod_name", "size": 10},
@@ -54,17 +56,20 @@ def build_query(namespace: str, workload: str, minutes: int) -> dict[str, Any]:
     }
 
 
-def _request(config: Config, body: dict) -> dict:
+def call(config: Config, path: str, body: dict) -> dict:
     headers = {"Content-Type": "application/json"}
     if config.es_user:
         credentials = f"{config.es_user}:{config.es_password}".encode()
         headers["Authorization"] = "Basic " + base64.b64encode(credentials).decode()
     context = ssl.create_default_context(cafile=config.es_ca or None) if config.es_url.startswith("https") else None
     req = urllib.request.Request(
-        f"{config.es_url}/{config.es_index}/_search?allow_partial_search_results=false",
-        data=json.dumps(body).encode(), headers=headers)
+        f"{config.es_url}/{path}", data=json.dumps(body).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=config.es_timeout_seconds, context=context) as resp:
         return json.load(resp)
+
+
+def _request(config: Config, body: dict) -> dict:
+    return call(config, f"{config.es_index}/_search?allow_partial_search_results=false", body)
 
 
 def format_hits(buckets: list[dict], own_logs: str, minutes: int) -> str:

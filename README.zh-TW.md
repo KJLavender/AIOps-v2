@@ -167,7 +167,7 @@ LLM 會替自己的答案報一個信心分數，評審也會打三項分數。�
 
 `kubectl logs` 一次只能看一個 pod，所以以前 Incident 裡只有出事那個 pod 自己的 log。如果它只是被別人拖累，這樣就不夠：`web` 只會說「db returned HTTP 500」，真正的原因（硬碟滿了）寫在 `db` 的 log 裡。而 `db` 自己還是 Running，看不出它有問題。
 
-如果所有 pod 的 log 都已經收進 Elasticsearch，設定 `AIOPS_ES_URL` 就能用。pod 出事時，monitor 會搜尋同一個 namespace 裡其他 pod 最近 5 分鐘的錯誤，最多挑 4 個 pod、每個 3 行，放進 Incident。Diagnose 做的事跟以前一樣，只是看得到的資料變多。monitor 只需要唯讀的 Elasticsearch 帳號。
+如果所有 pod 的 log 都已經收進 Elasticsearch，設定 `AIOPS_ES_URL` 就能用。pod 出事時，monitor 會搜尋同一個 namespace 裡其他 pod 最近 5 分鐘的錯誤，最多挑 4 個 pod、每個 3 行，放進 Incident。Diagnose 做的事跟以前一樣，只是看得到的資料變多。這個功能只需要唯讀的 Elasticsearch 帳號。
 
 這是加分項，不是必要條件。Elasticsearch 掛掉、太慢，或最新一筆 log 超過 2 分鐘前，Incident 照樣會開，只是不帶這些 log，原因會寫在 `relatedLogsNote`。會檢查時間，是因為 Elasticsearch 硬碟滿的時候，新 log 寫不進去，搜尋卻還是成功，看到的其實是舊資料。
 
@@ -190,6 +190,41 @@ LLM 會替自己的答案報一個信心分數，評審也會打三項分數。�
 - Elasticsearch 剛恢復時，新的 log 會比之前卡住的那批先到。這幾分鐘去搜尋，時間檢查會通過，但還是可能漏掉真正的原因。測試時遇過一次。
 
 故障、比較用的程式和全部 42 個答案都在 `experiments/related-logs/`。
+
+## 以前類似的問題怎麼修好的（Elasticsearch）
+
+Lesson 只適用於同一個工作負載、同一種症狀。換一個 app 壞在同樣的地方，就算有人早就知道怎麼修，四個 agent 還是得從頭來。
+
+現在只要設定 `AIOPS_ES_URL`，monitor 就會另外維護一份事故紀錄，放在 `aiops-cases` 這個 index：
+
+- 每個真的套用過的修法都會存，包含錯誤訊息和有沒有效。被回滾的也存，標成「沒用」。
+- agent 放棄之後，如果有人去改了 Deployment，monitor 會拿它跟出事當時比對。等所有 replica 都正常，就把差異存成一筆紀錄，並把 Incident 結案。不用另外寫文件。
+- 沒人試過的建議不存，不然模型以後會把自己猜的當成證據。
+
+pod 出事時，monitor 會在所有工作負載的紀錄裡搜尋。症狀要一樣，錯誤訊息至少 60% 的字要對上，再用 log 和 image 像不像來排順序。用的是一般的關鍵字搜尋（BM25），沒有 embedding。最多挑 3 筆給 LLM 當參考。其他都不變：動作清單、評審、人工核可、預先檢查和回滾照樣要過。
+
+Lesson 還是留在 Kubernetes。它會直接套用、不問人，所以 Elasticsearch 掛掉時也必須在。
+
+在 3 個 node 的測試叢集上用 `qwen3.5:4b` 測，每種故障 7 個新的 app。index 裡有 30 筆 home lab 的真實紀錄（其中 27 筆是 nginx 改成 `/`），加上 2 筆剛在測試叢集由人修好的。同一份證據問模型兩次：
+
+| 故障 | 正確答案 | 沒有紀錄 | 有紀錄 |
+| --- | --- | --- | --- |
+| 自己的框架，健康檢查在 `/-/ready`，探針拿到 404 | `/-/ready` | 0/7 | 6/7 |
+| 印出內部錯誤碼 `E1207` 就結束，其實是 memory 不夠 | 調高到 128Mi 以上 | 4/7 | 7/7 |
+| nginx，同樣是 404 | `/` | 7/7 | 7/7 |
+
+沒對的那一題把 `/-/ready` 寫成 `/-`。預先檢查會擋下它，但還是會先問人一次。更早的一輪沒有把每筆紀錄的 image 給模型看，7 題裡有 2 題照抄了 nginx 的 `/`。
+
+另外弄壞了 14 個 app，壞法在紀錄裡都沒有：探針打的 port 沒有程式在聽，和探針指令永遠不會成功。搜尋都沒有找到相似的紀錄，所以答案跟原本一樣，也沒有任何一個走到人工核可。
+
+這個結果沒有證明的事：
+
+- 這些 app 都是為了測試寫的。第一種故障的答案只存在紀錄裡，所以它證明的是「找得到、用得上」，不代表真實情況常常這樣。
+- 人的修法只學得到改 Deployment 的那種。清硬碟、重啟別的服務，沒有東西可以比對。
+- 「人改好的」其實是「設定變了，而且現在正常」。同時改了兩個地方，就兩個都會記下來。
+- 只在測試叢集跑，home lab 還沒有開啟。
+
+測試用的 app、比較用的程式和全部 70 個答案都在 `experiments/past-cases/`。
 
 ## 指標與儀表板
 
@@ -259,6 +294,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 | `AIOPS_EVIDENCE_LOG_LINES` | `80` | monitor | 存成證據的 log 行數 |
 | `AIOPS_IMAGE_FALLBACKS` / `AIOPS_ENV_DEFAULTS` | 無 | diagnose、repair | 營運者核可的值 |
 | `AIOPS_ES_URL` / `AIOPS_ES_INDEX` | 無 / 見 `config.py` | monitor | 收了所有 pod log 的 Elasticsearch；空白代表不用 |
+| `AIOPS_ES_CASES_INDEX` | `aiops-cases` | monitor | 放事故紀錄的 index；空白代表不用。帳號需要它的 `create_doc` 和 `read` 權限 |
 | `AIOPS_ES_USER` / `AIOPS_ES_PASSWORD` / `AIOPS_ES_CA` | 無 | monitor | 唯讀帳號；CA 檔 |
 | `AIOPS_ES_WINDOW` / `AIOPS_ES_MAX_AGE` / `AIOPS_ES_TIMEOUT` | `5` / `120` / `5` | monitor | 往前搜尋幾分鐘；最新一筆 log 最多可以多舊（秒）；逾時（秒） |
 | `AIOPS_LLM_ENABLED` / `AIOPS_OLLAMA_ENDPOINT` / `AIOPS_OLLAMA_MODEL` | `false` / `http://localhost:11434` / `llama3` | diagnose | LLM |
@@ -280,7 +316,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 197 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 207 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 5 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -505,7 +541,7 @@ aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、gu
 crds/        Incident、Remediation、Lesson、Outcome
 deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog
              kagent/：在 kind（up.sh）或 home lab（home-lab.sh）上跑 kagent；70、71 是兩邊合在一起，80-helper.yaml 給人問問題
-experiments/ related-logs/：Elasticsearch 前後比較用的故障和程式
+experiments/ related-logs/、past-cases/：兩個 Elasticsearch 前後比較用的故障和程式
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ```
 
