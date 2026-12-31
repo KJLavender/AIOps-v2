@@ -242,13 +242,52 @@ It looks at when each agent last finished a loop, not at `/healthz`. An agent th
 
 Tested on 2026-12-27 on the kind cluster by blocking the agents' way to the API. In between, all four restarted and showed as ready again. The push came after 10 minutes, and the one for "back" 30 seconds after the block was removed.
 
-## Deploy
+## Try it on your computer
 
-The setup assumes the home lab from [KJLavender/AIOps](https://github.com/KJLavender/AIOps): k3s, Ollama, kube-prometheus-stack, Loki and Alloy, Traefik, and a `homelab-platform` PriorityClass. The hard requirements are less: a Kubernetes cluster that enforces NetworkPolicy, `kubectl` access, and an Ollama address.
+You need docker, [kind](https://kind.sigs.k8s.io/) (runs a small Kubernetes cluster inside docker), kubectl and helm. No GPU and no LLM.
+
+```bash
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
+bash deploy/quickstart.sh
+```
+
+The script creates a cluster, builds the image and installs the Helm chart together with an app that is killed again and again because its memory limit is too low. Then it waits until the agents have raised the limit and checked the result. On our PC the whole run took about 2 minutes, and the app was fixed 39 seconds after the agents had started. The Kubernetes node image (about 400 MB) was already downloaded.
+
+It uses its own kubeconfig file, so your other clusters are not touched. To remove everything: `kind delete cluster --name aiops-try`.
+
+## Install with Helm
+
+You need a cluster whose network plugin enforces NetworkPolicy. There is no public image yet, so build it and push it to a registry your cluster can pull from:
+
+```bash
+docker build -t <registry>/aiops-v2:0.1.0 . && docker push <registry>/aiops-v2:0.1.0
+
+helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
+  --set image.repository=<registry>/aiops-v2 \
+  --set 'watchNamespaces={shop,web}' \
+  --set repair.dryRun=true
+```
+
+`watchNamespaces` lists the namespaces the agents may look at and change. They have no rights in any other. With `repair.dryRun=true` they only record what they would change. Set it to `false` when you agree with what you see. Problems it has already recorded are looked at again when the app changes, or after 6 hours.
+
+To let an LLM handle what the rules don't cover, add `--set llm.enabled=true --set llm.url=http://<ollama>:11434`. Its fixes wait for a person. Without ntfy you answer from a terminal: `kubectl -n aiops-system exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve`.
+
+All settings are in [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml). Good to know:
+
+- The API server's address is looked up when you install and written into the NetworkPolicies. If it changes, run `helm upgrade` again.
+- If your app is itself installed by Helm or Argo CD, their next upgrade or sync can put the old value back. Copy a good fix into your own files.
+- Install it once per cluster, in a namespace of its own.
+- `helm uninstall` leaves the four custom resource types and their objects. Helm doesn't update those types either: after pulling a new version, run `kubectl apply -f crds/`.
+- The chart covers the four agents and the watchdog. The dashboard, the nightly evaluation and kagent are still separate files in `deploy/`.
+- Tested on kind with Kubernetes 1.37 only.
+
+## Deploy on the home lab
+
+These are the files our home lab runs on. They assume the home lab from [KJLavender/AIOps](https://github.com/KJLavender/AIOps): k3s, Ollama, kube-prometheus-stack, Loki and Alloy, Traefik, and a `homelab-platform` PriorityClass. The hard requirements are less: a Kubernetes cluster that enforces NetworkPolicy, `kubectl` access, and an Ollama address.
 
 ```bash
 # 1. Adapt the files to your cluster
-#    - deploy/30-networkpolicy.yaml: node IP (192.168.0.15) and pod CIDR (10.42.0.0/16)
+#    - deploy/30-networkpolicy.yaml: node IP (192.168.0.10) and pod CIDR (10.42.0.0/16)
 #    - deploy/generate_rbac.py: the WATCHED namespaces, then run: python deploy/generate_rbac.py
 #    - deploy/20-agents.yaml: AIOPS_NAMESPACES, allowlists, Ollama URL and model, console host
 
@@ -267,7 +306,7 @@ kubectl apply -f deploy/60-watchdog.yaml         # optional, set the ntfy topic 
 
 If v1 is also running, scale it down first so two agents do not fix the same pod: `kubectl -n aiops-demo scale deploy/aiops-agent --replicas=0`.
 
-## Try it
+### Break something
 
 Create a broken app from the v1 repository, then watch the objects:
 
@@ -316,7 +355,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 207 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 211 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 5 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama
@@ -538,8 +577,9 @@ agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simula
              discuss.py (hands an Incident to kagent and takes it back)
 aiops/       shared code: rules/, llm/, actions.py (allowed actions), guard.py, judge.py,
              websearch.py, evidence.py (capture and cleaning), crd.py (object store), metrics.py
+charts/      the Helm chart
 crds/        Incident, Remediation, Lesson, Outcome
-deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog
+deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog; quickstart.sh (kind + Helm)
              kagent/: kagent on a kind cluster (up.sh) or the home lab (home-lab.sh); 70/71 for both together, 80-helper.yaml for questions
 experiments/ related-logs/, past-cases/: faults and scripts for the two Elasticsearch comparisons
 tests/       agent hand-over tests, and the shared-code tests from v1

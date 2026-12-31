@@ -242,13 +242,52 @@ Lesson 還是留在 Kubernetes。它會直接套用、不問人，所以 Elastic
 
 2026-12-27 在 kind 叢集上測過，做法是擋掉 agent 連到 API 的路。過程中四個 agent 都重啟過，也一度顯示為正常。10 分鐘後收到通知，解除阻擋 30 秒後收到恢復通知。
 
-## 部署
+## 在自己的電腦上試
 
-這份設定假設你有 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的 home lab：k3s、Ollama、kube-prometheus-stack、Loki 和 Alloy、Traefik，以及一個 `homelab-platform` PriorityClass。硬性需求其實少一些：一個會執行 NetworkPolicy 的 Kubernetes 叢集、`kubectl` 權限，以及一個 Ollama 位址。
+需要 docker、[kind](https://kind.sigs.k8s.io/)（在 docker 裡跑一個小的 Kubernetes 叢集）、kubectl 和 helm。不需要 GPU，也不需要 LLM。
+
+```bash
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
+bash deploy/quickstart.sh
+```
+
+腳本會建立叢集、建置映像檔、安裝 Helm chart，並附上一個因為 memory 上限太低而一直被砍掉的應用程式，然後等 agent 把上限調高並確認結果。在我們的電腦上全程約 2 分鐘，agent 啟動後 39 秒修好。當時 Kubernetes 節點的映像檔（約 400 MB）已經下載過。
+
+它用自己的 kubeconfig 檔，不會動到你其他的叢集。全部移除：`kind delete cluster --name aiops-try`。
+
+## 用 Helm 安裝
+
+叢集的網路外掛要會執行 NetworkPolicy。目前還沒有公開的映像檔，要自己建置，再推到叢集拉得到的 registry：
+
+```bash
+docker build -t <registry>/aiops-v2:0.1.0 . && docker push <registry>/aiops-v2:0.1.0
+
+helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
+  --set image.repository=<registry>/aiops-v2 \
+  --set 'watchNamespaces={shop,web}' \
+  --set repair.dryRun=true
+```
+
+`watchNamespaces` 是 agent 可以查看和修改的 namespace，其他 namespace 完全沒有權限。`repair.dryRun=true` 時只記錄會改什麼，不會真的改。看過覺得沒問題，再改成 `false`。已經記錄過的問題，要等應用程式有變動或過 6 小時才會再處理。
+
+規則處理不了的問題如果要交給 LLM，加上 `--set llm.enabled=true --set llm.url=http://<ollama>:11434`。LLM 提的修法會等人核可。沒有 ntfy 的話，在終端機回覆：`kubectl -n aiops-system exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve`。
+
+所有設定都在 [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml)。要注意的事：
+
+- API server 的位址在安裝時查出來，寫進 NetworkPolicy。位址變了要再跑一次 `helm upgrade`。
+- 如果你的應用程式本身是用 Helm 或 Argo CD 裝的，下次升級或同步可能會把舊的值改回去。修法有效的話，請寫回你自己的檔案。
+- 一個叢集裝一份就好，而且要用自己的 namespace。
+- `helm uninstall` 會留下四種自訂資源和它們的物件。Helm 也不會更新這些資源的定義：拉新版之後，請執行 `kubectl apply -f crds/`。
+- chart 包含四個 agent 和 watchdog。儀表板、每晚的評估和 kagent 還是 `deploy/` 裡分開的檔案。
+- 只在 kind 的 Kubernetes 1.37 上測過。
+
+## 部署到 home lab
+
+這是我們 home lab 實際在用的檔案，假設你有 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的 home lab：k3s、Ollama、kube-prometheus-stack、Loki 和 Alloy、Traefik，以及一個 `homelab-platform` PriorityClass。硬性需求其實少一些：一個會執行 NetworkPolicy 的 Kubernetes 叢集、`kubectl` 權限，以及一個 Ollama 位址。
 
 ```bash
 # 1. 依你的叢集調整檔案
-#    - deploy/30-networkpolicy.yaml：節點 IP（192.168.0.15）和 pod CIDR（10.42.0.0/16）
+#    - deploy/30-networkpolicy.yaml：節點 IP（192.168.0.10）和 pod CIDR（10.42.0.0/16）
 #    - deploy/generate_rbac.py：WATCHED 的 namespace，改完執行：python deploy/generate_rbac.py
 #    - deploy/20-agents.yaml：AIOPS_NAMESPACES、允許清單、Ollama 網址與模型、console 主機名
 
@@ -267,7 +306,7 @@ kubectl apply -f deploy/60-watchdog.yaml         # 選用，先把裡面的 ntfy
 
 如果 v1 也在跑，請先把它縮到 0，避免兩個 agent 同時修同一個 pod：`kubectl -n aiops-demo scale deploy/aiops-agent --replicas=0`。
 
-## 試試看
+### 弄壞一個試試看
 
 從 v1 的 repo 建立一個壞掉的應用程式，再看這些物件的變化：
 
@@ -316,7 +355,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 207 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 211 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 5 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama
@@ -538,8 +577,9 @@ agents/      monitor.py  diagnose.py  repair.py  validate.py  console.py  simula
              discuss.py（把 Incident 交給 kagent，必要時收回來）
 aiops/       共用程式：rules/、llm/、actions.py（允許的動作）、guard.py、judge.py、
              websearch.py、evidence.py（擷取與清理）、crd.py（物件儲存）、metrics.py
+charts/      Helm chart
 crds/        Incident、Remediation、Lesson、Outcome
-deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog
+deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog；quickstart.sh（kind + Helm）
              kagent/：在 kind（up.sh）或 home lab（home-lab.sh）上跑 kagent；70、71 是兩邊合在一起，80-helper.yaml 給人問問題
 experiments/ related-logs/、past-cases/：兩個 Elasticsearch 前後比較用的故障和程式
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試

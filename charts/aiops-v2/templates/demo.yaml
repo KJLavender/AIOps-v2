@@ -1,0 +1,41 @@
+{{- if .Values.demo.enabled }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.demo.namespace }}
+---
+# Needs about 70 MiB and is only allowed 48, so it is killed (OOMKilled) until the limit is raised.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-memory
+  namespace: {{ .Values.demo.namespace }}
+  labels: {app: demo-memory}
+spec:
+  selector:
+    matchLabels: {app: demo-memory}
+  template:
+    metadata:
+      labels: {app: demo-memory}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "aiops.podSpec" . | nindent 6 }}
+      containers:
+        - name: app
+          image: {{ include "aiops.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-c"]
+          args:
+            - |
+              import signal, sys, time
+              signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+              print("loading 60 MiB of data", flush=True)
+              data = b"x" * (60 * 1024 * 1024)
+              print("ready", flush=True)
+              while True:
+                  time.sleep(5)
+          securityContext: {{ include "aiops.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 48Mi}
+{{- end }}

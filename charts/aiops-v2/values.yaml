@@ -1,0 +1,119 @@
+# Namespaces the agents may look at and repair. They must already exist.
+# Each agent gets a Role in these namespaces only, never a ClusterRole.
+watchNamespaces: [default]
+
+image:
+  repository: ghcr.io/kjlavender/aiops-v2
+  tag: ""                  # empty = the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# A small app that runs out of memory, in its own namespace. The agents raise its
+# memory limit by themselves, no LLM needed. For trying the chart out.
+demo:
+  enabled: false
+  namespace: aiops-demo
+
+# Without an LLM the agents still fix what the rules and earlier fixes cover.
+llm:
+  enabled: false
+  url: ""                  # Ollama, e.g. http://ollama.ollama.svc.cluster.local:11434
+  model: qwen3.5:4b
+  timeoutSeconds: 120
+  minConfidence: 0.6
+  # Sends the error text (secrets removed) to Exa's public search service.
+  webSearch: false
+
+approval:
+  # Fixes from these sources wait for a person: rule, kb (an earlier fix), llm. [] = nobody is asked.
+  sources: [llm]
+  ttlSeconds: 3600         # unanswered requests are rejected after this
+  ntfyUrl: ""              # push requests to an ntfy topic, e.g. https://ntfy.example.com/aiops
+  consoleUrl: ""           # how your phone reaches the console; the push buttons call it
+
+repair:
+  autoFix: true
+  dryRun: false            # true = only record what would be changed
+  maxMemory: 2Gi           # no fix raises a memory limit above this
+  # The only images and environment values a fix may set.
+  imageFallbacks: {}       # e.g. {nginx: "nginx:1.27-alpine"}
+  envDefaults: {}          # e.g. {DB_HOST: db.shop.svc.cluster.local}
+
+monitor:
+  pollIntervalSeconds: 15
+  cooldownSeconds: 600     # before the same problem is opened again
+  notReadySeconds: 120     # running but not Ready for this long counts as broken
+  retentionDays: 7
+
+validate:
+  timeoutSeconds: 120      # a rollout that takes longer is undone; raise it for slow apps
+  stabilitySeconds: 15     # how long the new pod must stay healthy
+
+networkPolicy:
+  # Your network plugin has to enforce NetworkPolicy, otherwise these do nothing.
+  enabled: true
+  # The Kubernetes API server. Empty = looked up in the cluster at install time, so run
+  # `helm upgrade` again if its address changes. Set them when you use `helm template`,
+  # which can't look anything up and allows ports 443 and 6443 on private addresses instead.
+  apiServer:
+    cidrs: []              # e.g. [10.96.0.1/32, 172.18.0.2/32]
+    ports: []              # e.g. [443, 6443]
+  # Each list below replaces the default and takes NetworkPolicy peers.
+  dnsTo: []                # default: k8s-app=kube-dns in kube-system
+  ollamaTo: []             # default: worked out from llm.url
+  ntfyTo: []               # default: worked out from the ntfy URL
+  # Who may open the console and /metrics, e.g. your ingress controller or Prometheus.
+  # `kubectl port-forward` works without an entry.
+  ingressFrom: []
+
+ingress:
+  # The console has no login. Don't publish it on the internet.
+  enabled: false
+  className: ""
+  annotations: {}
+  host: aiops.localhost
+  tls: []
+
+serviceMonitor:            # needs the Prometheus operator
+  enabled: false
+  labels: {}
+  interval: 30s
+
+# Sends a push when an agent stops working.
+watchdog:
+  enabled: false
+  ntfyUrl: ""
+  downSeconds: 600
+
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Per agent. extraEnv takes any setting from the README's table; extraEgress takes
+# NetworkPolicy egress rules, for example to reach Elasticsearch from the monitor.
+agents:
+  monitor:
+    extraEnv: []
+    extraEgress: []
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+      limits: {cpu: 300m, memory: 192Mi}
+  diagnose:
+    extraEnv: []
+    extraEgress: []
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+  repair:
+    extraEnv: []
+    extraEgress: []
+    resources:
+      requests: {cpu: 10m, memory: 48Mi}
+      limits: {cpu: 300m, memory: 192Mi}
+  validate:
+    extraEnv: []
+    extraEgress: []
+    resources:
+      requests: {cpu: 10m, memory: 48Mi}
+      limits: {cpu: 300m, memory: 192Mi}

@@ -1,0 +1,41 @@
+{{- if .Values.watchdog.enabled }}
+# No Kubernetes rights, and no part-of label on the pod: that label opens the Kubernetes API.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-watchdog
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aiops-watchdog
+    {{- include "aiops.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: aiops-watchdog
+  template:
+    metadata:
+      labels:
+        app: aiops-watchdog
+    spec:
+      automountServiceAccountToken: false
+      {{- include "aiops.podSpec" . | nindent 6 }}
+      containers:
+        - name: watchdog
+          image: {{ include "aiops.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "agents.watchdog"]
+          env:
+            - name: AIOPS_SYSTEM_NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: AIOPS_WATCHDOG_NTFY
+              value: {{ required "watchdog.enabled needs watchdog.ntfyUrl" .Values.watchdog.ntfyUrl | quote }}
+            - name: AIOPS_WATCHDOG_DOWN_SECONDS
+              value: {{ .Values.watchdog.downSeconds | quote }}
+          securityContext: {{ include "aiops.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 5m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 96Mi}
+{{- end }}

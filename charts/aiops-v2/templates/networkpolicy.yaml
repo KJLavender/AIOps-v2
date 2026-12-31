@@ -1,0 +1,147 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $api := include "aiops.apiServer" . | fromJson }}
+{{- $ns := .Release.Namespace }}
+# Everything the agents may reach, on top of DNS and the Kubernetes API:
+#   monitor   nothing else
+#   diagnose  Ollama, ntfy and (only with llm.webSearch) the internet on 443. Never the watched pods.
+#   repair    the watched pods, to try a new probe path first. Never the internet.
+#   validate  nothing else
+#   watchdog  the agents and ntfy, not the Kubernetes API
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-default-deny
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app, operator: In, values: [aiops-monitor, aiops-diagnose, aiops-repair, aiops-validate, aiops-watchdog]}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-dns-and-api
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/part-of: aiops-v2}
+  policyTypes: [Egress]
+  egress:
+    {{- include "aiops.dnsRule" . | nindent 4 }}
+    - ports:
+        {{- range $api.ports }}
+        - {protocol: TCP, port: {{ int . }}}
+        {{- end }}
+      to:
+        {{- range $api.cidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+{{- $diagnose := list }}
+{{- if .Values.llm.enabled }}
+{{- $diagnose = append $diagnose (include "aiops.egressTo" (dict "url" .Values.llm.url "to" $np.ollamaTo)) }}
+{{- end }}
+{{- with .Values.approval.ntfyUrl }}
+{{- $diagnose = append $diagnose (include "aiops.egressTo" (dict "url" . "to" $np.ntfyTo)) }}
+{{- end }}
+{{- if or $diagnose .Values.llm.webSearch }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-diagnose
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: {app: aiops-diagnose}
+  policyTypes: [Egress]
+  egress:
+    {{- range $diagnose }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.llm.webSearch }}
+    - ports:
+        - {protocol: TCP, port: 443}
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10]
+    {{- end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-repair
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: {app: aiops-repair}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [{{ include "aiops.namespaces" . | replace "," ", " }}]
+{{- if or $np.ingressFrom .Values.watchdog.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-http-in
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/part-of: aiops-v2}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: 8080}
+      from:
+        {{- if .Values.watchdog.enabled }}
+        - podSelector:
+            matchLabels: {app: aiops-watchdog}
+        {{- end }}
+        {{- with $np.ingressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}
+{{- if .Values.watchdog.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-watchdog
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: {app: aiops-watchdog}
+  policyTypes: [Egress]
+  egress:
+    {{- include "aiops.dnsRule" . | nindent 4 }}
+    - ports:
+        - {protocol: TCP, port: 8080}
+      to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/part-of: aiops-v2}
+    {{- include "aiops.egressTo" (dict "url" .Values.watchdog.ntfyUrl "to" $np.ntfyTo) | nindent 4 }}
+{{- end }}
+{{- range $agent := list "monitor" "diagnose" "repair" "validate" }}
+{{- with (index $.Values.agents $agent).extraEgress }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aiops-{{ $agent }}-extra
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels: {app: aiops-{{ $agent }}}
+  policyTypes: [Egress]
+  egress: {{ toYaml . | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- end }}

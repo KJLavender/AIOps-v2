@@ -92,7 +92,7 @@ class Watchdog:
         if down - self._reported or (down and now - self._pushed_at > self.repeat_seconds):
             lines = [f"{a}: no finished loop for {(now - self._last_ok[a]) / 60:.0f} min" for a in AGENTS if a in down]
             lines.append("Broken apps are not being found or fixed until this works again.")
-            lines.append(f"Look at: kubectl -n aiops-system logs deploy/aiops-{sorted(down)[0]}")
+            lines.append(f"Look at: kubectl -n {os.getenv('AIOPS_SYSTEM_NAMESPACE', 'aiops-system')} logs deploy/aiops-{sorted(down)[0]}")
             log.warning("down: %s", ", ".join(sorted(down)))
             if self.push(f"AIOps is down: {', '.join(a for a in AGENTS if a in down)}", "\n".join(lines), True):
                 self._reported |= down

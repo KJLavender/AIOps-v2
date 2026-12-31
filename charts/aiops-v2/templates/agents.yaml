@@ -1,0 +1,108 @@
+{{- if and .Values.llm.enabled (not .Values.llm.url) }}{{ fail "llm.enabled needs llm.url (your Ollama address)" }}{{ end }}
+{{- $v := .Values }}
+{{- $common := dict
+      "AIOPS_SYSTEM_NAMESPACE" .Release.Namespace
+      "AIOPS_ALL_NAMESPACES" "false"
+      "AIOPS_NAMESPACES" (include "aiops.namespaces" .)
+      "AIOPS_POLL_INTERVAL" $v.monitor.pollIntervalSeconds }}
+{{- $approved := dict
+      "AIOPS_IMAGE_FALLBACKS" (include "aiops.pairs" $v.repair.imageFallbacks)
+      "AIOPS_ENV_DEFAULTS" (include "aiops.pairs" $v.repair.envDefaults)
+      "AIOPS_MAX_MEMORY" $v.repair.maxMemory }}
+{{- $env := dict
+      "monitor" (dict
+        "AIOPS_INCIDENT_COOLDOWN" $v.monitor.cooldownSeconds
+        "AIOPS_NOT_READY_GRACE" $v.monitor.notReadySeconds
+        "AIOPS_RETENTION_DAYS" $v.monitor.retentionDays)
+      "diagnose" (merge (dict
+        "AIOPS_LLM_ENABLED" $v.llm.enabled
+        "AIOPS_LLM_AUTO_FIX" $v.llm.enabled
+        "AIOPS_OLLAMA_ENDPOINT" $v.llm.url
+        "AIOPS_OLLAMA_MODEL" $v.llm.model
+        "AIOPS_LLM_TIMEOUT" $v.llm.timeoutSeconds
+        "AIOPS_LLM_MIN_CONFIDENCE" $v.llm.minConfidence
+        "AIOPS_WEB_SEARCH" $v.llm.webSearch
+        "AIOPS_APPROVAL_SOURCES" (join "," $v.approval.sources)
+        "AIOPS_APPROVAL_TTL" $v.approval.ttlSeconds
+        "AIOPS_APPROVAL_NTFY" $v.approval.ntfyUrl
+        "AIOPS_CONSOLE_URL" $v.approval.consoleUrl) $approved)
+      "repair" (merge (dict
+        "AIOPS_AUTO_FIX" $v.repair.autoFix
+        "AIOPS_DRY_RUN" $v.repair.dryRun) $approved)
+      "validate" (dict
+        "AIOPS_VALIDATION_TIMEOUT" $v.validate.timeoutSeconds
+        "AIOPS_STABILITY" $v.validate.stabilitySeconds
+        "AIOPS_VALIDATION_POLL" 8) }}
+{{- range $agent := list "monitor" "diagnose" "repair" "validate" }}
+{{- $a := index $v.agents $agent }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-{{ $agent }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: aiops-{{ $agent }}
+    {{- include "aiops.labels" $ | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # exactly one instance per role
+  selector:
+    matchLabels:
+      app: aiops-{{ $agent }}
+  template:
+    metadata:
+      labels:
+        app: aiops-{{ $agent }}
+        app.kubernetes.io/part-of: aiops-v2
+        aiops.homelab.dev/agent: {{ $agent }}
+    spec:
+      serviceAccountName: aiops-{{ $agent }}
+      {{- include "aiops.podSpec" $ | nindent 6 }}
+      containers:
+        - name: agent
+          image: {{ include "aiops.image" $ }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          args: [{{ $agent }}]
+          env:
+            {{- range $name, $value := merge (index $env $agent) $common }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- with $a.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 6
+          securityContext: {{ include "aiops.containerSecurity" $ | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources: {{ toYaml $a.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-{{ $agent }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: aiops-{{ $agent }}
+    {{- include "aiops.labels" $ | nindent 4 }}
+spec:
+  selector:
+    app: aiops-{{ $agent }}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+{{- end }}

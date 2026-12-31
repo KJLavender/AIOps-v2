@@ -1,0 +1,25 @@
+The four agents watch: {{ include "aiops.namespaces" . | replace "," ", " }}
+{{- if .Values.repair.dryRun }}
+Dry run: fixes are recorded, nothing is changed.
+{{- end }}
+{{- if not .Values.llm.enabled }}
+No LLM: only the built-in rules and earlier fixes are used. Set llm.enabled and llm.url to add one.
+{{- end }}
+
+See what they find and fix:
+
+  kubectl -n {{ .Release.Namespace }} get incidents,remediations -w
+
+Open the console at http://localhost:8080:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/aiops-monitor 8080
+{{- if and .Values.llm.enabled .Values.approval.sources }}
+
+Answer a fix that waits for approval (AwaitingApproval):
+
+  kubectl -n {{ .Release.Namespace }} exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve
+{{- end }}
+{{- if .Values.demo.enabled }}
+
+The demo app {{ .Values.demo.namespace }}/demo-memory runs out of memory. Its limit is raised in a minute or two.
+{{- end }}
