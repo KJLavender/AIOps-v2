@@ -56,7 +56,7 @@ class WebSearch:
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
                 # Exa's edge answers 403 to the default "Python-urllib" agent.
-                "User-Agent": "aiops-agent/0.1 (+https://github.com/KJLavender/AIOps)",
+                "User-Agent": "aiops-agent/0.1 (+https://github.com/KJLavender/AIOps-v2)",
             },
         )
         try:

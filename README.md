@@ -77,7 +77,7 @@ All settings are in [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml)
 
 ## Why split it into four agents
 
-This is the second version of [KJLavender/AIOps](https://github.com/KJLavender/AIOps). Version 1 is one program that does everything in a single loop. Version 2 splits the job across four small programs ("agents") that each have only the permissions they need. The rules, the list of allowed fixes, the prompt-injection filter, the LLM judge and the test scenarios come from v1. The rest of the home lab around v1 (monitoring, portal, services, fault lab) is still in the v1 repository.
+This is the second version. [Version 1](https://github.com/KJLavender/homelab/tree/agent-v1) is one program that does everything in a single loop. Version 2 splits the job across four small programs ("agents") that each have only the permissions they need. The rules, the list of allowed fixes, the prompt-injection filter, the LLM judge and the test scenarios come from v1. The home lab it looks after (monitoring, portal, services) is in [homelab](https://github.com/KJLavender/homelab).
 
 A single agent has a security problem. The process that reads web search results (untrusted text) also has permission to change Deployments (the objects that describe how an app runs). If the filter has a bug and a search result is poisoned, the agent could apply a bad change.
 
@@ -313,7 +313,7 @@ Tested on 2026-12-27 on the kind cluster by blocking the agents' way to the API.
 
 ## Deploy on the home lab
 
-These are the files our home lab runs on. They assume the home lab from [KJLavender/AIOps](https://github.com/KJLavender/AIOps): k3s, Ollama, kube-prometheus-stack, Loki and Alloy, Traefik, and a `homelab-platform` PriorityClass. The hard requirements are less: a Kubernetes cluster that enforces NetworkPolicy, `kubectl` access, and an Ollama address.
+These are the files our home lab runs on. They assume the home lab from [KJLavender/homelab](https://github.com/KJLavender/homelab): k3s, Ollama, kube-prometheus-stack, Loki and Alloy, Traefik, and a `homelab-platform` PriorityClass. The hard requirements are less: a Kubernetes cluster that enforces NetworkPolicy, `kubectl` access, and an Ollama address.
 
 ```bash
 # 1. Adapt the files to your cluster
@@ -338,15 +338,25 @@ If v1 is also running, scale it down first so two agents do not fix the same pod
 
 ### Break something
 
-Create a broken app from the v1 repository, then watch the objects:
+`manifests/` has seven apps that are broken on purpose. Apply one, then watch the objects:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/KJLavender/AIOps/main/manifests/case6-readiness.yaml
+kubectl apply -f manifests/00-namespace.yaml -f manifests/case6-readiness.yaml
 kubectl get incidents,remediations -n aiops-system -w
 kubectl describe remediation -n aiops-system <name>     # full history and evaluation
 ```
 
 You can also open the console at `http://aiops.localhost:8000` (Traefik on the host network).
+
+| Manifest | The fault |
+| --- | --- |
+| `case1-crashloop` | Loops on `exit 1` |
+| `case2-oomkilled` | 64Mi memory limit, allocates 150 MiB |
+| `case3-imagepull` | The image `nginx:notfound` does not exist |
+| `case4-missing-env` | `DB_HOST` is not set |
+| `case5-pending` | Asks for 256Gi of memory, so it cannot be scheduled |
+| `case6-readiness` | The readiness probe asks for a path nginx does not serve |
+| `case7-missing-configmap` | Reads a ConfigMap that does not exist |
 
 ## Settings
 
@@ -611,6 +621,7 @@ charts/      the Helm chart
 crds/        Incident, Remediation, Lesson, Outcome
 deploy/      namespace, RBAC (generated), agents, NetworkPolicies, eval CronJob, dashboard, watchdog; quickstart.sh (kind + Helm)
              kagent/: kagent on a kind cluster (up.sh) or the home lab (home-lab.sh); 70/71 for both together, 80-helper.yaml for questions
+manifests/   seven broken apps to try the agents on
 experiments/ related-logs/, past-cases/: faults and scripts for the two Elasticsearch comparisons
 tests/       agent hand-over tests, and the shared-code tests from v1
 ```

@@ -77,7 +77,7 @@ helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
 
 ## 為什麼拆成四個 agent
 
-這是 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的第二版。第一版是一支程式，在同一個迴圈裡包辦所有事。第二版把工作拆給四支小程式（「agent」），每支只拿到自己需要的權限。規則、允許的修復動作清單、prompt injection 過濾、LLM 評審和測試情境都沿用 v1。v1 周邊的 home lab（監控、入口網站、服務、故障實驗室）仍在 v1 的 repo 裡。
+這是第二版。[第一版](https://github.com/KJLavender/homelab/tree/agent-v1)是一支程式，在同一個迴圈裡包辦所有事。第二版把工作拆給四支小程式（「agent」），每支只拿到自己需要的權限。規則、允許的修復動作清單、prompt injection 過濾、LLM 評審和測試情境都沿用 v1。它照顧的 home lab（監控、入口網站、服務）在 [homelab](https://github.com/KJLavender/homelab)。
 
 單一 agent 有個資安問題：讀網路搜尋結果（不可信的文字）的程式，同時也有權限修改 Deployment（描述應用程式怎麼跑的物件）。只要過濾器有 bug、搜尋結果又被人下毒，它就可能套用一個壞的修改。
 
@@ -313,7 +313,7 @@ Lesson 還是留在 Kubernetes。它會直接套用、不問人，所以 Elastic
 
 ## 部署到 home lab
 
-這是我們 home lab 實際在用的檔案，假設你有 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的 home lab：k3s、Ollama、kube-prometheus-stack、Loki 和 Alloy、Traefik，以及一個 `homelab-platform` PriorityClass。硬性需求其實少一些：一個會執行 NetworkPolicy 的 Kubernetes 叢集、`kubectl` 權限，以及一個 Ollama 位址。
+這是我們 home lab 實際在用的檔案，假設你有 [KJLavender/homelab](https://github.com/KJLavender/homelab) 的 home lab：k3s、Ollama、kube-prometheus-stack、Loki 和 Alloy、Traefik，以及一個 `homelab-platform` PriorityClass。硬性需求其實少一些：一個會執行 NetworkPolicy 的 Kubernetes 叢集、`kubectl` 權限，以及一個 Ollama 位址。
 
 ```bash
 # 1. 依你的叢集調整檔案
@@ -338,15 +338,25 @@ kubectl apply -f deploy/60-watchdog.yaml         # 選用，先把裡面的 ntfy
 
 ### 弄壞一個試試看
 
-從 v1 的 repo 建立一個壞掉的應用程式，再看這些物件的變化：
+`manifests/` 裡有七個故意弄壞的應用程式。挑一個套用，再看這些物件的變化：
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/KJLavender/AIOps/main/manifests/case6-readiness.yaml
+kubectl apply -f manifests/00-namespace.yaml -f manifests/case6-readiness.yaml
 kubectl get incidents,remediations -n aiops-system -w
 kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 ```
 
 也可以打開 console：`http://aiops.localhost:8000`（Traefik 跑在主機網路上）。
+
+| 檔案 | 故障 |
+| --- | --- |
+| `case1-crashloop` | 一直執行 `exit 1` |
+| `case2-oomkilled` | 記憶體上限 64Mi，卻要用 150 MiB |
+| `case3-imagepull` | 映像檔 `nginx:notfound` 不存在 |
+| `case4-missing-env` | 沒有設定 `DB_HOST` |
+| `case5-pending` | 要求 256Gi 記憶體，排不進任何節點 |
+| `case6-readiness` | readiness 探針檢查一個 nginx 沒有的路徑 |
+| `case7-missing-configmap` | 讀取一個不存在的 ConfigMap |
 
 ## 設定
 
@@ -611,6 +621,7 @@ charts/      Helm chart
 crds/        Incident、Remediation、Lesson、Outcome
 deploy/      namespace、RBAC（自動產生）、agents、NetworkPolicy、eval CronJob、儀表板、watchdog；quickstart.sh（kind + Helm）
              kagent/：在 kind（up.sh）或 home lab（home-lab.sh）上跑 kagent；70、71 是兩邊合在一起，80-helper.yaml 給人問問題
+manifests/   七個故意弄壞的應用程式，拿來試 agent
 experiments/ related-logs/、past-cases/：兩個 Elasticsearch 前後比較用的故障和程式
 tests/       agent 交接測試，以及沿用自 v1 的共用程式測試
 ```
