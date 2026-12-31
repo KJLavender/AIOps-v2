@@ -2,13 +2,90 @@
 
 [English](README.md) | **繁體中文**
 
-AIOps v2 會監看一個 Kubernetes 叢集，找出出問題的 pod，查出原因、修好它，再確認修復有效。Kubernetes 是把你的應用程式當成容器（放在「pod」裡）來執行的系統。應用程式當掉或一直無法就緒時，通常得有人去看 log、手動改設定。這個專案把這些事自動化。
+AIOps v2 會修理 Kubernetes 裡壞掉的應用程式，而且只能用你允許的方式修改。（Kubernetes 用容器來跑你的應用程式，最小的單位叫 pod。）
 
-它是 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的第二版。第一版是一支程式，在同一個迴圈裡包辦所有事。第二版把工作拆給四支小程式（「agent」），每支只拿到自己需要的權限。規則、允許的修復動作清單、prompt injection 過濾、LLM 評審和測試情境都沿用 v1。v1 周邊的 home lab（監控、入口網站、服務、故障實驗室）仍在 v1 的 repo 裡。
+它會找出出問題的 pod，查出原因，改一個設定，再確認應用程式恢復正常。如果沒有，就把修改還原。簡單的情況由內建規則處理。其他情況可以接上 LLM，但它提的修法要有人核可，才會真的去改。
+
+下面是示範實際跑完的結尾。這個應用程式需要的 memory 比上限多，所以一直被砍掉：
+
+```
+== waiting for the agents to fix aiops-demo/demo-memory
+fixed after 39 s
+
+NAME                                      TARGET        SOURCE   ACTION             PHASE       AGE
+remediation.aiops.homelab.dev/inc-vclcm   demo-memory   rule     set_memory_limit   Validated   34s
+
+memory limit now: 512Mi (was 48Mi)
+```
+
+## 在自己的電腦上試
+
+需要 docker、[kind](https://kind.sigs.k8s.io/)（在 docker 裡跑一個小的 Kubernetes 叢集）、kubectl 和 helm。不需要 GPU，也不需要 LLM。
+
+```bash
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
+bash deploy/quickstart.sh
+```
+
+腳本會建立叢集、建置映像檔、安裝 Helm chart，並附上一個因為 memory 上限太低而一直被砍掉的應用程式，然後等 agent 把上限調高並確認結果。在我們的電腦上全程約 2 分鐘，agent 啟動後 39 秒修好。當時 Kubernetes 節點的映像檔（約 400 MB）已經下載過。
+
+它用自己的 kubeconfig 檔，不會動到你其他的叢集。全部移除：`kind delete cluster --name aiops-try`。
+
+## 能修什麼
+
+| 問題 | 改什麼 | 誰決定 |
+| --- | --- | --- |
+| memory 用太多被砍掉 | 調高 memory 上限，最高到你設的值 | 規則，直接修 |
+| 映像檔的 tag 不存在 | 換成你事先列好的映像檔 | 規則，直接修 |
+| 少了環境變數而當掉 | 設成你事先列好的值 | 規則，直接修 |
+| 健康檢查去問一個應用程式沒有的頁面 | 改健康檢查的路徑 | LLM 建議，人核可 |
+| 在跑，但因為別的原因一直沒就緒 | 重新啟動 | LLM 建議，人核可 |
+
+有效的修法會記下來。同一個應用程式再發生同樣的問題，就直接照做，不用再問。
+
+其他問題，例如程式自己的 bug 造成當機，或叢集空間不夠，它只回報可能的原因，不會去改。它只會改 Deployment。
+
+## 怎麼避免改壞東西
+
+- LLM 不能執行指令，也不能自己寫修改內容。它只能從一份短清單裡挑，再由另一支程式組出修改內容並檢查。
+- 跟 LLM 溝通的那一支，不能改你的應用程式。改應用程式的那一支，連不到網際網路。
+- 每次修改後都會確認結果。沒有用的修改會還原，而且在紀錄保留期間（預設 7 天），不會在同一個應用程式上再試一次。
+- LLM 透過 [Ollama](https://ollama.com/) 跑在你自己的機器上。Helm chart 預設不開網路搜尋。如果打開，錯誤訊息會送到搜尋服務，送出前會先拿掉密碼和 token。
+
+這是一個 home lab 專案，跑在一台電腦上，測試用的故障大多是故意做出來的。請先用 `repair.dryRun=true`，用在重要的地方之前，先看過[限制](#限制)。
+
+console 的畫面：
 
 ![Console](docs/images/console.png)
 
+## 用 Helm 安裝
+
+叢集的網路外掛要會執行 NetworkPolicy。映像檔是公開的（`ghcr.io/kjlavender/aiops-v2`），不用自己建置：
+
+```bash
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
+
+helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
+  --set 'watchNamespaces={shop,web}' \
+  --set repair.dryRun=true
+```
+
+`watchNamespaces` 是 agent 可以查看和修改的 namespace，其他 namespace 完全沒有權限。`repair.dryRun=true` 時只記錄會改什麼，不會真的改。看過覺得沒問題，再改成 `false`。已經記錄過的問題，要等應用程式有變動或過 6 小時才會再處理。
+
+規則處理不了的問題如果要交給 LLM，加上 `--set llm.enabled=true --set llm.url=http://<ollama>:11434`。LLM 提的修法會等人核可。沒有 ntfy 的話，在終端機回覆：`kubectl -n aiops-system exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve`。
+
+所有設定都在 [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml)。要注意的事：
+
+- API server 的位址在安裝時查出來，寫進 NetworkPolicy。位址變了要再跑一次 `helm upgrade`。
+- 如果你的應用程式本身是用 Helm 或 Argo CD 裝的，下次升級或同步可能會把舊的值改回去。修法有效的話，請寫回你自己的檔案。
+- 一個叢集裝一份就好，而且要用自己的 namespace。
+- `helm uninstall` 會留下四種自訂資源和它們的物件。Helm 也不會更新這些資源的定義：拉新版之後，請執行 `kubectl apply -f crds/`。
+- chart 包含四個 agent 和 watchdog。儀表板、每晚的評估和 kagent 還是 `deploy/` 裡分開的檔案。
+- 只在 amd64 電腦上、kind 的 Kubernetes 1.37 測過。也有 arm64 的映像檔，但還沒有人試過。
+
 ## 為什麼拆成四個 agent
+
+這是 [KJLavender/AIOps](https://github.com/KJLavender/AIOps) 的第二版。第一版是一支程式，在同一個迴圈裡包辦所有事。第二版把工作拆給四支小程式（「agent」），每支只拿到自己需要的權限。規則、允許的修復動作清單、prompt injection 過濾、LLM 評審和測試情境都沿用 v1。v1 周邊的 home lab（監控、入口網站、服務、故障實驗室）仍在 v1 的 repo 裡。
 
 單一 agent 有個資安問題：讀網路搜尋結果（不可信的文字）的程式，同時也有權限修改 Deployment（描述應用程式怎麼跑的物件）。只要過濾器有 bug、搜尋結果又被人下毒，它就可能套用一個壞的修改。
 
@@ -121,7 +198,7 @@ lesson.aiops.homelab.dev/lesson-44255cd418cf  case6-readiness  NotReady  set_rea
 2. 短清單：LLM 只能點名 `set_readiness_probe_path`、`rollout_restart`、`lower_requests` 或 `set_memory_limit`。每個動作都對應一種症狀，之後還要驗證。`set_image` 和 `set_env` 只給固定規則用，而且只能用營運者核可的值。
 3. 證據比對與評審：動作必須和證據裡的某個訊號相符，而且證據裡不能有排除這個動作的訊號。例如最新一次探針失敗是「connection refused」（那個 port 根本沒有程式在聽），或是 HTTP 4xx（程式有在跑，只是不在那個路徑）時，不准重啟。這兩種情況重啟都不會變好。這一關是單純的程式判斷，就算關掉評審也會執行。接著再呼叫一次 LLM，評估答案是否有證據支持、是否切合問題、是否安全。評審只看叢集的證據，並被告知啟動時的雜訊是正常的，最新的 event 最重要。
 4. 即時預先檢查（repair）：新的探針路徑必須在執行中的 pod 上回 2xx 或 3xx，才會 patch。
-5. 驗證與回滾：pod 必須 Running、Ready 且穩定，否則用 `rollout undo` 撤銷。被回滾過的修復，不會再被提出或套用。
+5. 驗證與回滾：pod 必須 Running、Ready 且穩定，否則用 `rollout undo` 撤銷。被回滾過的修復，在紀錄保留期間（`AIOPS_RETENTION_DAYS`，7 天）不會再被提出或套用。
 6. Lesson：只有通過驗證的修復才會被重複使用，而且只用在同一個工作負載。
 7. 人工核可：LLM 提出的修法，要有人同意才會套用，見下面。
 
@@ -241,44 +318,6 @@ Lesson 還是留在 Kubernetes。它會直接套用、不問人，所以 Elastic
 它看的是每個 agent 上次做完一輪的時間，不是 `/healthz`。連不上 Kubernetes API 的 agent 每隔幾分鐘就會被重啟，而且剛啟動時看起來都是健康的。watchdog 沒有任何 Kubernetes 權限，也不會呼叫 API，所以同樣的問題不會讓它跟著停擺。它跑在同一台電腦上，所以整台電腦或 ntfy 掛掉時，它沒辦法通知你。
 
 2026-12-27 在 kind 叢集上測過，做法是擋掉 agent 連到 API 的路。過程中四個 agent 都重啟過，也一度顯示為正常。10 分鐘後收到通知，解除阻擋 30 秒後收到恢復通知。
-
-## 在自己的電腦上試
-
-需要 docker、[kind](https://kind.sigs.k8s.io/)（在 docker 裡跑一個小的 Kubernetes 叢集）、kubectl 和 helm。不需要 GPU，也不需要 LLM。
-
-```bash
-git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
-bash deploy/quickstart.sh
-```
-
-腳本會建立叢集、建置映像檔、安裝 Helm chart，並附上一個因為 memory 上限太低而一直被砍掉的應用程式，然後等 agent 把上限調高並確認結果。在我們的電腦上全程約 2 分鐘，agent 啟動後 39 秒修好。當時 Kubernetes 節點的映像檔（約 400 MB）已經下載過。
-
-它用自己的 kubeconfig 檔，不會動到你其他的叢集。全部移除：`kind delete cluster --name aiops-try`。
-
-## 用 Helm 安裝
-
-叢集的網路外掛要會執行 NetworkPolicy。映像檔是公開的（`ghcr.io/kjlavender/aiops-v2`），不用自己建置：
-
-```bash
-git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
-
-helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
-  --set 'watchNamespaces={shop,web}' \
-  --set repair.dryRun=true
-```
-
-`watchNamespaces` 是 agent 可以查看和修改的 namespace，其他 namespace 完全沒有權限。`repair.dryRun=true` 時只記錄會改什麼，不會真的改。看過覺得沒問題，再改成 `false`。已經記錄過的問題，要等應用程式有變動或過 6 小時才會再處理。
-
-規則處理不了的問題如果要交給 LLM，加上 `--set llm.enabled=true --set llm.url=http://<ollama>:11434`。LLM 提的修法會等人核可。沒有 ntfy 的話，在終端機回覆：`kubectl -n aiops-system exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve`。
-
-所有設定都在 [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml)。要注意的事：
-
-- API server 的位址在安裝時查出來，寫進 NetworkPolicy。位址變了要再跑一次 `helm upgrade`。
-- 如果你的應用程式本身是用 Helm 或 Argo CD 裝的，下次升級或同步可能會把舊的值改回去。修法有效的話，請寫回你自己的檔案。
-- 一個叢集裝一份就好，而且要用自己的 namespace。
-- `helm uninstall` 會留下四種自訂資源和它們的物件。Helm 也不會更新這些資源的定義：拉新版之後，請執行 `kubectl apply -f crds/`。
-- chart 包含四個 agent 和 watchdog。儀表板、每晚的評估和 kagent 還是 `deploy/` 裡分開的檔案。
-- 只在 amd64 電腦上、kind 的 Kubernetes 1.37 測過。也有 arm64 的映像檔，但還沒有人試過。
 
 ## 部署到 home lab
 

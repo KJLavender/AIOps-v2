@@ -2,13 +2,90 @@
 
 **English** | [繁體中文](README.zh-TW.md)
 
-AIOps v2 watches a Kubernetes cluster, finds pods that are failing, works out why, fixes the cause, and checks that the fix worked. Kubernetes is the system that runs your apps as containers in "pods". When an app crashes or never becomes ready, someone normally has to read logs and edit its settings by hand. This project does that automatically.
+AIOps v2 repairs broken apps in Kubernetes, using only the kinds of changes you allow. (Kubernetes runs your apps as containers, in units called pods.)
 
-It is the second version of [KJLavender/AIOps](https://github.com/KJLavender/AIOps). Version 1 is one program that does everything in a single loop. Version 2 splits the job across four small programs ("agents") that each have only the permissions they need. The rules, the list of allowed fixes, the prompt-injection filter, the LLM judge and the test scenarios come from v1. The rest of the home lab around v1 (monitoring, portal, services, fault lab) is still in the v1 repository.
+It finds a pod that is failing, works out why, changes one setting, and checks that the app is healthy again. If it isn't, the change is undone. Built-in rules handle the simple cases. For others you can add an LLM, and a person has to approve what it suggests before anything changes.
+
+This is the end of a real run of the demo below. The app kept being killed because it needed more memory than it was allowed:
+
+```
+== waiting for the agents to fix aiops-demo/demo-memory
+fixed after 39 s
+
+NAME                                      TARGET        SOURCE   ACTION             PHASE       AGE
+remediation.aiops.homelab.dev/inc-vclcm   demo-memory   rule     set_memory_limit   Validated   34s
+
+memory limit now: 512Mi (was 48Mi)
+```
+
+## Try it on your computer
+
+You need docker, [kind](https://kind.sigs.k8s.io/) (runs a small Kubernetes cluster inside docker), kubectl and helm. No GPU and no LLM.
+
+```bash
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
+bash deploy/quickstart.sh
+```
+
+The script creates a cluster, builds the image and installs the Helm chart together with an app that is killed again and again because its memory limit is too low. Then it waits until the agents have raised the limit and checked the result. On our PC the whole run took about 2 minutes, and the app was fixed 39 seconds after the agents had started. The Kubernetes node image (about 400 MB) was already downloaded.
+
+It uses its own kubeconfig file, so your other clusters are not touched. To remove everything: `kind delete cluster --name aiops-try`.
+
+## What it can fix
+
+| Problem | What it changes | Who decides |
+| --- | --- | --- |
+| Killed for using too much memory | Raises the memory limit, up to a maximum you set | A rule, right away |
+| The image tag doesn't exist | Switches to an image you listed for this case | A rule, right away |
+| Crashes because an environment variable is missing | Sets it to a value you listed | A rule, right away |
+| The health check asks for a page the app doesn't have | Changes the health check's path | The LLM suggests, a person approves |
+| Running but never ready, for another reason | Restarts it | The LLM suggests, a person approves |
+
+A fix that has worked is remembered. If the same app breaks the same way again, it is applied without asking.
+
+For everything else, such as a crash caused by the app's own code or a cluster without enough room, it reports the likely cause and changes nothing. It only changes Deployments.
+
+## Why it is careful
+
+- The LLM can't run commands or write its own changes. It picks from a short list, and a separate program builds the change and checks it.
+- The part that talks to the LLM can't change your apps. The part that changes your apps can't reach the internet.
+- Every change is checked afterward. One that didn't help is undone, and the same change isn't tried on that app again while the record is kept (7 days by default).
+- The LLM runs on your own hardware through [Ollama](https://ollama.com/). Web search is off by default in the Helm chart. If you turn it on, error text is sent to a search service, with passwords and tokens removed first.
+
+This is a home lab project. It runs on one PC, and most of the failures it was tested with were made for testing. Start with `repair.dryRun=true`, and read the [limitations](#limitations) before you use it on anything important.
+
+This is what the console shows:
 
 ![Console](docs/images/console.png)
 
+## Install with Helm
+
+You need a cluster whose network plugin enforces NetworkPolicy. The image is public (`ghcr.io/kjlavender/aiops-v2`), so there is nothing to build:
+
+```bash
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
+
+helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
+  --set 'watchNamespaces={shop,web}' \
+  --set repair.dryRun=true
+```
+
+`watchNamespaces` lists the namespaces the agents may look at and change. They have no rights in any other. With `repair.dryRun=true` they only record what they would change. Set it to `false` when you agree with what you see. Problems it has already recorded are looked at again when the app changes, or after 6 hours.
+
+To let an LLM handle what the rules don't cover, add `--set llm.enabled=true --set llm.url=http://<ollama>:11434`. Its fixes wait for a person. Without ntfy you answer from a terminal: `kubectl -n aiops-system exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve`.
+
+All settings are in [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml). Good to know:
+
+- The API server's address is looked up when you install and written into the NetworkPolicies. If it changes, run `helm upgrade` again.
+- If your app is itself installed by Helm or Argo CD, their next upgrade or sync can put the old value back. Copy a good fix into your own files.
+- Install it once per cluster, in a namespace of its own.
+- `helm uninstall` leaves the four custom resource types and their objects. Helm doesn't update those types either: after pulling a new version, run `kubectl apply -f crds/`.
+- The chart covers the four agents and the watchdog. The dashboard, the nightly evaluation and kagent are still separate files in `deploy/`.
+- Tested on kind with Kubernetes 1.37 only, on an amd64 PC. There is an arm64 image too, but nobody has tried it yet.
+
 ## Why split it into four agents
+
+This is the second version of [KJLavender/AIOps](https://github.com/KJLavender/AIOps). Version 1 is one program that does everything in a single loop. Version 2 splits the job across four small programs ("agents") that each have only the permissions they need. The rules, the list of allowed fixes, the prompt-injection filter, the LLM judge and the test scenarios come from v1. The rest of the home lab around v1 (monitoring, portal, services, fault lab) is still in the v1 repository.
 
 A single agent has a security problem. The process that reads web search results (untrusted text) also has permission to change Deployments (the objects that describe how an app runs). If the filter has a bug and a search result is poisoned, the agent could apply a bad change.
 
@@ -121,7 +198,7 @@ These permissions were checked on a running cluster with `kubectl auth can-i` an
 2. Short list of actions: the LLM can only name `set_readiness_probe_path`, `rollout_restart`, `lower_requests` or `set_memory_limit`. Each is tied to a symptom and checked afterward. `set_image` and `set_env` exist only for fixed rules and only with values the operator approved.
 3. Evidence check and judge: the action must match something in the evidence, and nothing in the evidence may rule it out. For example, a restart is refused when the latest probe failure is "connection refused" (nothing listens on that port) or an HTTP 4xx (the app is up, just not on that path). A restart changes neither. This check is plain code and runs even when the judge is turned off. Then a second LLM call grades whether the answer is grounded in the evidence, fits the problem and is safe. It sees only the cluster evidence, and is told that startup noise is normal and the latest events count most.
 4. Live pre-check (repair): a new probe path must answer 2xx or 3xx on a running pod before the patch is applied.
-5. Validation and rollback: the pod must be Running, Ready and stable, or the change is undone with `rollout undo`. A fix that was rolled back is never proposed or applied again.
+5. Validation and rollback: the pod must be Running, Ready and stable, or the change is undone with `rollout undo`. A fix that was rolled back is not proposed or applied again while its record is kept (`AIOPS_RETENTION_DAYS`, 7 days).
 6. Lessons: only fixes that passed validation are reused, and only for the same workload.
 7. Human approval: a fix from the LLM is only applied after a person approves it. See below.
 
@@ -241,44 +318,6 @@ What this does not show:
 It looks at when each agent last finished a loop, not at `/healthz`. An agent that can't reach the Kubernetes API is restarted every few minutes and looks healthy right after each start. The watchdog has no Kubernetes rights and never calls the API, so the same problem doesn't stop it. It runs on the same machine, so it can't tell you when the whole machine or ntfy is down.
 
 Tested on 2026-12-27 on the kind cluster by blocking the agents' way to the API. In between, all four restarted and showed as ready again. The push came after 10 minutes, and the one for "back" 30 seconds after the block was removed.
-
-## Try it on your computer
-
-You need docker, [kind](https://kind.sigs.k8s.io/) (runs a small Kubernetes cluster inside docker), kubectl and helm. No GPU and no LLM.
-
-```bash
-git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
-bash deploy/quickstart.sh
-```
-
-The script creates a cluster, builds the image and installs the Helm chart together with an app that is killed again and again because its memory limit is too low. Then it waits until the agents have raised the limit and checked the result. On our PC the whole run took about 2 minutes, and the app was fixed 39 seconds after the agents had started. The Kubernetes node image (about 400 MB) was already downloaded.
-
-It uses its own kubeconfig file, so your other clusters are not touched. To remove everything: `kind delete cluster --name aiops-try`.
-
-## Install with Helm
-
-You need a cluster whose network plugin enforces NetworkPolicy. The image is public (`ghcr.io/kjlavender/aiops-v2`), so there is nothing to build:
-
-```bash
-git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
-
-helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
-  --set 'watchNamespaces={shop,web}' \
-  --set repair.dryRun=true
-```
-
-`watchNamespaces` lists the namespaces the agents may look at and change. They have no rights in any other. With `repair.dryRun=true` they only record what they would change. Set it to `false` when you agree with what you see. Problems it has already recorded are looked at again when the app changes, or after 6 hours.
-
-To let an LLM handle what the rules don't cover, add `--set llm.enabled=true --set llm.url=http://<ollama>:11434`. Its fixes wait for a person. Without ntfy you answer from a terminal: `kubectl -n aiops-system exec deploy/aiops-monitor -- python -m agents.approval <remediation> approve`.
-
-All settings are in [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml). Good to know:
-
-- The API server's address is looked up when you install and written into the NetworkPolicies. If it changes, run `helm upgrade` again.
-- If your app is itself installed by Helm or Argo CD, their next upgrade or sync can put the old value back. Copy a good fix into your own files.
-- Install it once per cluster, in a namespace of its own.
-- `helm uninstall` leaves the four custom resource types and their objects. Helm doesn't update those types either: after pulling a new version, run `kubectl apply -f crds/`.
-- The chart covers the four agents and the watchdog. The dashboard, the nightly evaluation and kagent are still separate files in `deploy/`.
-- Tested on kind with Kubernetes 1.37 only, on an amd64 PC. There is an arm64 image too, but nobody has tried it yet.
 
 ## Deploy on the home lab
 
