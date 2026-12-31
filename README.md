@@ -257,13 +257,12 @@ It uses its own kubeconfig file, so your other clusters are not touched. To remo
 
 ## Install with Helm
 
-You need a cluster whose network plugin enforces NetworkPolicy. There is no public image yet, so build it and push it to a registry your cluster can pull from:
+You need a cluster whose network plugin enforces NetworkPolicy. The image is public (`ghcr.io/kjlavender/aiops-v2`), so there is nothing to build:
 
 ```bash
-docker build -t <registry>/aiops-v2:0.1.0 . && docker push <registry>/aiops-v2:0.1.0
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
 
 helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
-  --set image.repository=<registry>/aiops-v2 \
   --set 'watchNamespaces={shop,web}' \
   --set repair.dryRun=true
 ```
@@ -279,7 +278,7 @@ All settings are in [`charts/aiops-v2/values.yaml`](charts/aiops-v2/values.yaml)
 - Install it once per cluster, in a namespace of its own.
 - `helm uninstall` leaves the four custom resource types and their objects. Helm doesn't update those types either: after pulling a new version, run `kubectl apply -f crds/`.
 - The chart covers the four agents and the watchdog. The dashboard, the nightly evaluation and kagent are still separate files in `deploy/`.
-- Tested on kind with Kubernetes 1.37 only.
+- Tested on kind with Kubernetes 1.37 only, on an amd64 PC. There is an arm64 image too, but nobody has tried it yet.
 
 ## Deploy on the home lab
 

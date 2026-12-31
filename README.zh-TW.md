@@ -257,13 +257,12 @@ bash deploy/quickstart.sh
 
 ## 用 Helm 安裝
 
-叢集的網路外掛要會執行 NetworkPolicy。目前還沒有公開的映像檔，要自己建置，再推到叢集拉得到的 registry：
+叢集的網路外掛要會執行 NetworkPolicy。映像檔是公開的（`ghcr.io/kjlavender/aiops-v2`），不用自己建置：
 
 ```bash
-docker build -t <registry>/aiops-v2:0.1.0 . && docker push <registry>/aiops-v2:0.1.0
+git clone https://github.com/KJLavender/AIOps-v2 && cd AIOps-v2
 
 helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
-  --set image.repository=<registry>/aiops-v2 \
   --set 'watchNamespaces={shop,web}' \
   --set repair.dryRun=true
 ```
@@ -279,7 +278,7 @@ helm install aiops charts/aiops-v2 -n aiops-system --create-namespace \
 - 一個叢集裝一份就好，而且要用自己的 namespace。
 - `helm uninstall` 會留下四種自訂資源和它們的物件。Helm 也不會更新這些資源的定義：拉新版之後，請執行 `kubectl apply -f crds/`。
 - chart 包含四個 agent 和 watchdog。儀表板、每晚的評估和 kagent 還是 `deploy/` 裡分開的檔案。
-- 只在 kind 的 Kubernetes 1.37 上測過。
+- 只在 amd64 電腦上、kind 的 Kubernetes 1.37 測過。也有 arm64 的映像檔，但還沒有人試過。
 
 ## 部署到 home lab
 
