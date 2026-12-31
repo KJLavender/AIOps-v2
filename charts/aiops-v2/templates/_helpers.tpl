@@ -11,7 +11,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 
 {{/* Watched namespaces, comma separated. The demo's namespace is added by itself. */}}
 {{- define "aiops.namespaces" -}}
-{{- $ns := .Values.watchNamespaces | default list }}
+{{- $ns := .Values.watchNamespaces | default list | compact }}
 {{- if .Values.demo.enabled }}{{ $ns = append $ns .Values.demo.namespace }}{{ end }}
 {{- if not $ns }}{{ fail "set watchNamespaces to at least one namespace" }}{{ end }}
 {{- if has .Release.Namespace $ns }}{{ fail "watchNamespaces must not contain the namespace the agents run in" }}{{ end }}
