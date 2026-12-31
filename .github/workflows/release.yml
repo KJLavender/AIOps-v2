@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install pytest && pytest -q
+      - run: pip install pytest -r requirements-mcp.txt && pytest -q
 
       - name: The tag, the chart and the image must have the same version
         id: v

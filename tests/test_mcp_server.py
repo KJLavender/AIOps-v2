@@ -2,11 +2,11 @@
 
 Skipped unless the `mcp` package is installed (pip install -r requirements-mcp.txt).
 """
-import anyio
 import pytest
 
 pytest.importorskip("mcp")
 
+import anyio  # noqa: E402  (comes with mcp)
 from agents.mcp_server import build  # noqa: E402
 
 
