@@ -2,21 +2,13 @@
 
 [English](README.md) | **繁體中文**
 
+![一個因為 memory 用太多而被砍掉的應用程式。agent 把上限從 48Mi 調到 512Mi，應用程式恢復正常。](docs/images/demo.gif)
+
 AIOps v2 會修理 Kubernetes 裡壞掉的應用程式，而且只能用你允許的方式修改。（Kubernetes 用容器來跑你的應用程式，最小的單位叫 pod。）
 
 它會找出出問題的 pod，查出原因，改一個設定，再確認應用程式恢復正常。如果沒有，就把修改還原。簡單的情況由內建規則處理。其他情況可以接上 LLM，但它提的修法要有人核可，才會真的去改。
 
-下面是示範實際跑完的結尾。這個應用程式需要的 memory 比上限多，所以一直被砍掉：
-
-```
-== waiting for the agents to fix aiops-demo/demo-memory
-fixed after 39 s
-
-NAME                                      TARGET        SOURCE   ACTION             PHASE       AGE
-remediation.aiops.homelab.dev/inc-vclcm   demo-memory   rule     set_memory_limit   Validated   34s
-
-memory limit now: 512Mi (was 48Mi)
-```
+上面的錄影是下面這個示範實際跑一次的過程，全長約一分鐘，等待的時間有縮短。這個應用程式需要的 memory 比上限多，所以一直被砍掉。
 
 ## 在自己的電腦上試
 

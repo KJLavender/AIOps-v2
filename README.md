@@ -2,21 +2,13 @@
 
 **English** | [繁體中文](README.zh-TW.md)
 
+![An app that is killed for using too much memory. The agents raise its limit from 48Mi to 512Mi, and the app runs again.](docs/images/demo.gif)
+
 AIOps v2 repairs broken apps in Kubernetes, using only the kinds of changes you allow. (Kubernetes runs your apps as containers, in units called pods.)
 
 It finds a pod that is failing, works out why, changes one setting, and checks that the app is healthy again. If it isn't, the change is undone. Built-in rules handle the simple cases. For others you can add an LLM, and a person has to approve what it suggests before anything changes.
 
-This is the end of a real run of the demo below. The app kept being killed because it needed more memory than it was allowed:
-
-```
-== waiting for the agents to fix aiops-demo/demo-memory
-fixed after 39 s
-
-NAME                                      TARGET        SOURCE   ACTION             PHASE       AGE
-remediation.aiops.homelab.dev/inc-vclcm   demo-memory   rule     set_memory_limit   Validated   34s
-
-memory limit now: 512Mi (was 48Mi)
-```
+The recording above is a real run of the demo below. It took about a minute; the waiting has been shortened. The app was being killed because it needs more memory than its limit allows.
 
 ## Try it on your computer
 
