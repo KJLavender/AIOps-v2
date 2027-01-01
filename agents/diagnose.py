@@ -79,6 +79,8 @@ class Decider:
         ctx.previous_logs = ekube.pod_logs("", "", previous=True)
         ctx.events = ekube.pod_events("", "")
         trace: dict[str, Any] = {}
+        if ekube.evidence.get("notes"):
+            trace["notes"] = ekube.evidence["notes"]
 
         diag = self.rules.diagnose(issue, ctx)
         if diag is None or (not diag.auto_fixable and diag.forward_to_kb):
@@ -118,7 +120,7 @@ class Decider:
             "params": params or {},
             "confidence": round(diag.confidence, 2) if diag else 0.0,
             "autoApply": auto,
-            "evaluation": {k: trace[k] for k in ("webQuery", "guardFlags", "judge", "blocked") if k in trace},
+            "evaluation": {k: trace[k] for k in ("notes", "webQuery", "guardFlags", "judge", "blocked") if k in trace},
         }
         return rem_spec, trace
 

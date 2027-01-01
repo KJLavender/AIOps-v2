@@ -106,6 +106,10 @@ def changes(old_rs: dict, new_rs: dict) -> list[str]:
 def _explains(issue: PodIssue, old_rs: dict, new_rs: dict) -> bool:
     """Could what changed cause this symptom? If the older version has the same flaw, going back is pointless."""
     old, new = _template(old_rs)["spec"], _template(new_rs)["spec"]
+    if old == new:
+        # Only labels or annotations differ. Often an annotation that restarts the pods because a
+        # ConfigMap changed: the older version would read the same new ConfigMap.
+        return False
 
     def containers(spec: dict, *fields: str) -> dict:
         return {c.get("name"): [c.get(f) for f in fields]
@@ -210,6 +214,6 @@ def plan(deployment: dict, replicasets: list[dict], params: dict, bad: Iterable[
     tool = managed_by(deployment)
     if tool:
         raise UnsafeAction(f"{tool} would undo this; revert the change in Git")
-    if _template(versions[int(old)]) == _template(versions[newest]):
-        raise UnsafeAction(f"version {old} is the same as version {new}")
+    if _template(versions[int(old)])["spec"] == _template(versions[newest])["spec"]:
+        raise UnsafeAction(f"version {old} runs the same as version {new}")
     return ActionPlan(ACTION, {}, f"Roll back from version {new} to version {old}", undo_to=old)

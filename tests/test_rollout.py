@@ -1,5 +1,7 @@
 """Going back to the previous version of a Deployment."""
 import copy
+import io
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -119,6 +121,17 @@ def test_nothing_to_go_back_to():
     assert rollout.last_change(dep(3), [rs(2), newest], failing(3), bad={2}) == {}
 
 
+def test_only_an_annotation_changed():
+    # Found by the repair exam: an annotation restarts the pods to read a changed ConfigMap. The
+    # older version reads the same ConfigMap.
+    versions = [rs(1, image="shop:0"), rs(2), rs(3, annotations={"config-version": "7"})]
+    assert rollout.last_change(dep(3), versions, failing(3)) == {}  # nor version 1: 2 may have been fine
+    with pytest.raises(UnsafeAction, match="runs the same"):
+        rollout.plan(dep(3), versions, {"from": "3", "to": "2"})
+    both = rs(3, image="shop:2", annotations={"config-version": "7"})
+    assert rollout.last_change(dep(3), [rs(2), both], failing(3))["to"] == "2"
+
+
 @pytest.mark.parametrize("symptom, message, old, new, expected", [
     (Symptom.ERR_IMAGE_PULL, "", {}, {"image": "shop:nope"}, True),
     (Symptom.ERR_IMAGE_PULL, "", {}, {"args": ["x"]}, False),  # the registry is down, not the version bad
@@ -223,6 +236,17 @@ def test_an_app_that_just_restarted_has_not_recovered():
     assert rollout.recovered([pod(2, ready=True, seconds=300)])
     assert not rollout.recovered([pod(2, ready=True, seconds=300), pod(2)])
     assert not rollout.recovered([])
+
+
+def test_a_note_on_the_app_reaches_the_person_who_approves(config, store, monkeypatch):
+    sent = {}
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=10: sent.update(json.loads(req.data)) or io.BytesIO())
+    config.approval_ntfy_url = "http://ntfy.example/t"
+    kube = cluster()
+    kube.deployment["metadata"]["annotations"]["ops.example.com/hold"] = "Marek: no orders until\nthe prices are right"
+    rem = broken(config, store, kube)
+    assert crd.phase(rem) == crd.AWAITING_APPROVAL
+    assert "Note on the app: ops.example.com/hold: Marek: no orders until the prices are right" in sent["message"]
 
 
 def test_gitops_gets_advice_only(config, store):

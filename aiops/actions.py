@@ -16,9 +16,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from .config import Config
-from .kube import container_from_deployment
+from .kube import container_field, container_from_deployment
 from .models import Symptom
-from .patches import env_patch, image_patch, memory_limit_patch
+from .patches import container_patch, env_patch, image_patch, memory_limit_patch
 from .util import image_repository, parse_memory_to_bytes
 
 # Only actions that can plausibly fix the symptom. A deterministic crash loop is
@@ -77,6 +77,7 @@ def build_plan(
     if not container:
         raise UnsafeAction("container not found in Deployment")
     name = container["name"]
+    field = container_field(deployment, name)
     params = params or {}
 
     if action == "rollout_restart":
@@ -94,7 +95,7 @@ def build_plan(
             raise UnsafeAction(f"invalid probe path {path!r}")
         if path == probe.get("path"):
             raise UnsafeAction("probe already uses that path")
-        patch = _container_patch(name, {"readinessProbe": {"httpGet": {"path": path}}})
+        patch = container_patch(name, {"readinessProbe": {"httpGet": {"path": path}}}, field)
         return ActionPlan(action, patch,
                           f"Change {name} readiness probe path {probe.get('path')} -> {path}")
 
@@ -109,7 +110,7 @@ def build_plan(
             raise UnsafeAction(f"{memory} is not above the current limit {current}")
         if new > parse_memory_to_bytes(config.max_memory_limit):
             raise UnsafeAction(f"{memory} exceeds the cap {config.max_memory_limit}")
-        return ActionPlan(action, memory_limit_patch(name, memory),
+        return ActionPlan(action, memory_limit_patch(name, memory, field),
                           f"Raise {name} memory limit to {memory}")
 
     if action == "lower_requests":
@@ -130,7 +131,7 @@ def build_plan(
             new[key] = value
         if not new:
             raise UnsafeAction("no request to lower")
-        patch = _container_patch(name, {"resources": {"requests": new}})
+        patch = container_patch(name, {"resources": {"requests": new}}, field)
         return ActionPlan(action, patch, f"Lower {name} requests to {new}")
 
     if action == "set_image":
@@ -141,13 +142,13 @@ def build_plan(
             raise UnsafeAction(f"{image!r} is not the approved fallback for {current!r}")
         if image == current:
             raise UnsafeAction("container already runs that image")
-        return ActionPlan(action, image_patch(name, image), f"Switch {name} image {current} -> {image}")
+        return ActionPlan(action, image_patch(name, image, field), f"Switch {name} image {current} -> {image}")
 
     if action == "set_env":
         var, value = str(params.get("name") or ""), params.get("value")
         if var not in config.env_defaults or value != config.env_defaults[var]:
             raise UnsafeAction(f"{var}={value!r} is not an approved env default")
-        return ActionPlan(action, env_patch(name, var, str(value)), f"Set {name} env {var}={value}")
+        return ActionPlan(action, env_patch(name, var, str(value), field), f"Set {name} env {var}={value}")
 
     raise UnsafeAction(f"unknown action '{action}'")
 
@@ -157,7 +158,3 @@ def _parse_cpu(value: str) -> float:
     if not m:
         raise ValueError(value)
     return float(m.group(1)) / (1000 if m.group(2) else 1)
-
-
-def _container_patch(name: str, body: dict[str, Any]) -> dict[str, Any]:
-    return {"spec": {"template": {"spec": {"containers": [{"name": name, **body}]}}}}

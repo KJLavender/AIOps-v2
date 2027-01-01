@@ -63,6 +63,7 @@ def notify(config: Config, rem: dict, token: str) -> bool:
     target = f"{spec['target']['namespace']}/{spec['target']['deployment']}"
     lines = [f"{target} · {spec['symptom']}", spec.get("summary", "")[:300],
              f"confidence {spec.get('confidence')}"]
+    lines[2:2] = [f"⚠ Note on the app: {note}" for note in (spec.get("evaluation") or {}).get("notes") or []]
     judge = (spec.get("evaluation") or {}).get("judge") or {}
     if judge.get("scores"):
         lines.append("judge " + ", ".join(f"{k} {v}" for k, v in judge["scores"].items()))

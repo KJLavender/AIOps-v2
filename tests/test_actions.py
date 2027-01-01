@@ -2,7 +2,10 @@ import pytest
 
 from aiops.actions import UnsafeAction, allowed_for, build_plan
 from aiops.config import Config
-from aiops.models import Symptom
+from aiops.evidence import notes
+from aiops.models import PodIssue, Symptom
+from aiops.rules import RuleEngine
+from aiops.rules.base import RuleContext
 from aiops.websearch import generalize, parse_mcp_response
 
 
@@ -154,3 +157,51 @@ def test_restart_vetoed_when_app_answers_4xx_on_latest_probe():
     # Only the latest failure counts: a 404 while starting, then timeouts, allows a restart.
     later = four_oh_four + "\nReadiness probe failed: context deadline exceeded"
     assert judge.evidence_problem(issue, "rollout_restart", later, "") is None
+
+
+def _with_init():
+    return {"spec": {"template": {"spec": {
+        "initContainers": [{"name": "build", "image": "b:1", "resources": {"limits": {"memory": "600Mi"}}}],
+        "containers": [{"name": "app", "resources": {"limits": {"memory": "1Gi"}}}]}}}}
+
+
+def test_an_init_container_gets_its_own_limit():
+    # Found by the repair exam: the limit of the first normal container was raised instead.
+    issue = PodIssue("demo", "web-x", "build", Symptom.OOM_KILLED)
+    diag = RuleEngine().diagnose(issue, RuleContext(kube=_Owner(_with_init()), config=Config()))
+    assert diag.action_params == {"memory": "1200Mi"}
+    plan = build_plan(diag.proposed_action, diag.action_params, issue.symptom, _with_init(), "build", Config())
+    memory = {"limits": {"memory": "1200Mi"}, "requests": {"memory": "1200Mi"}}
+    assert plan.patch == {"spec": {"template": {"spec": {"initContainers": [{"name": "build", "resources": memory}]}}}}
+
+
+def test_a_container_that_is_not_in_the_deployment_is_left_alone():
+    with pytest.raises(UnsafeAction, match="container not found"):  # e.g. an injected sidecar
+        build_plan("set_memory_limit", {"memory": "2Gi"}, Symptom.OOM_KILLED, _with_init(), "istio-proxy", Config())
+
+
+class _Owner:
+    def __init__(self, deployment):
+        self.deployment = deployment
+
+    def get_owner_deployment(self, namespace, pod):
+        return "web", self.deployment
+
+
+@pytest.mark.parametrize("key, value, shown", [
+    ("ops.example.com/hold", "on hold until Monday", True),
+    ("note", "這是故意擋流量的，等廠商確認", True),
+    ("kubernetes.io/change-cause", "back to the old prices", True),
+    ("deployment.kubernetes.io/revision", "3", False),
+    ("checksum/config", "9f86d081884c7d659a2feaa0c55ad015", False),
+    ("kubectl.kubernetes.io/last-applied-configuration", '{"a": "b c d"}', False),
+    ("meta.helm.sh/release-name", "a b c d", False),
+])
+def test_notes_are_what_people_wrote(key, value, shown):
+    assert bool(notes({"metadata": {"annotations": {key: value}}})) is shown
+
+
+def test_notes_are_short_and_without_secrets():
+    found = notes({"metadata": {"annotations": {f"n{i}": "log in with password=hunter2 " + "x" * 900 for i in range(5)}}})
+    assert len(found) == 2 and max(map(len, found)) <= 300 and "hunter2" not in "".join(found)
+    assert notes(None) == [] and notes({"metadata": {"annotations": None}}) == []

@@ -28,6 +28,11 @@ _REDACTIONS = [
 
 _SPEC_FIELDS = ("name", "image", "resources", "readinessProbe", "livenessProbe", "startupProbe", "ports")
 
+_TOOL_DOMAIN = re.compile(r"(^|\.)(kubernetes\.io|k8s\.io|helm\.sh|argoproj\.io|fluxcd\.io|istio\.io)$")
+_WRITTEN_BY_PEOPLE = ("description", "change-cause")  # kubernetes.io/...
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+_NOTES, _NOTE_CHARS = 2, 300  # an ntfy message holds 4096 bytes
+
 
 def redact(text: str) -> str:
     for pattern, replacement in _REDACTIONS:
@@ -38,6 +43,26 @@ def redact(text: str) -> str:
 def _tail(text: str, lines: int, chars: int = 6000) -> str:
     text = "\n".join((text or "").splitlines()[-lines:])
     return text[-chars:]
+
+
+def notes(deployment: Optional[dict]) -> list[str]:
+    """What people wrote on the Deployment in annotations, e.g. "on hold until Monday". Shown to
+    whoever approves a fix: a program can't tell a fault from something done on purpose."""
+    found = []
+    template = ((deployment or {}).get("spec") or {}).get("template") or {}
+    for meta in ((deployment or {}).get("metadata") or {}, template.get("metadata") or {}):
+        for key, value in sorted((meta.get("annotations") or {}).items()):
+            text = " ".join(str(value).split())
+            domain, _, name = key.rpartition("/")
+            if _TOOL_DOMAIN.search(domain) and name not in _WRITTEN_BY_PEOPLE:
+                continue
+            # Words, not a checksum, a number or JSON. Chinese and Japanese have no spaces to count.
+            if text[:1] in ("{", "[") or (text.count(" ") < 2 and len(_CJK.findall(text)) < 4):
+                continue
+            line = redact(f"{key}: {text}")[:_NOTE_CHARS]
+            if line not in found:
+                found.append(line)
+    return found[:_NOTES]
 
 
 def container_summary(container: Optional[dict]) -> dict:
@@ -66,6 +91,9 @@ def collect(kube: KubeClient, issue: PodIssue, deployment_name: Optional[str],
         "container": container_summary(container),
         "podIP": (issue.raw or {}).get("status", {}).get("podIP", ""),
     }
+    written = notes(deployment)
+    if written:
+        found["notes"] = written
     if related and needs_logs and config.es_url:
         text, note = logsearch.related_errors(config, issue.namespace, issue.pod, deployment_name, logs or previous)
         found["relatedLogs"] = redact(text)

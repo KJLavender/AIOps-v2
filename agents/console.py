@@ -102,6 +102,7 @@ async function load() {
     const r = i.remediation;
     const flow = r ? `<div class="flow">${esc(r.source)} → <b>${esc(r.action || "recommendation")}</b>
       ${r.params && Object.keys(r.params).length ? esc(JSON.stringify(r.params)) : ""} · remediation ${badge(r.phase)}</div>
+      ${((r.evaluation || {}).notes || []).map((n) => `<div class="msg">Note on the app: ${esc(n)}</div>`).join("")}
       <details><summary>history & evaluation</summary><pre>${esc(r.history.map((h) => h.time + "  " + h.phase + "  " + h.message).join("\n"))}</pre>
       ${r.evaluation && Object.keys(r.evaluation).length ? `<pre>${esc(JSON.stringify(r.evaluation, null, 1))}</pre>` : ""}</details>` : "";
     return `<div class="inc"><div class="row"><span class="key">${esc(i.key)}</span>${badge(i.phase)}

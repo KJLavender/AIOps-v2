@@ -131,6 +131,8 @@ class Monitor:
         except KubectlError:
             return True
         container = container_from_deployment(live, target.get("container") or None)
+        if container is None:  # renamed or removed: nothing to compare
+            return True
         changes = casebook.spec_changes(before, evidence.container_summary(container))
         if not changes or not _healthy(live):
             return True

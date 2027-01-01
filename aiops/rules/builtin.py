@@ -45,7 +45,7 @@ class OOMKilledRule(Rule):
                 source=DiagnosisSource.RULE,
                 symptom=self.symptom,
                 root_cause="memory limit too low (container OOMKilled)",
-                summary="Pod OOMKilled but has no owning Deployment to patch.",
+                summary="Pod OOMKilled, but the container is not in a Deployment we can patch.",
                 actions=actions,
                 auto_fixable=False,
             )

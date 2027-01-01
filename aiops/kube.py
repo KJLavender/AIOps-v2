@@ -189,17 +189,21 @@ def deployment_selector(deployment: dict[str, Any]) -> Optional[str]:
 def container_from_deployment(
     deployment: dict[str, Any], container_name: Optional[str]
 ) -> Optional[dict[str, Any]]:
-    containers = (
-        deployment.get("spec", {})
-        .get("template", {})
-        .get("spec", {})
-        .get("containers", [])
-    )
+    """The named container, init containers included; the first one when no name is given.
+    None for a name that isn't there (e.g. an injected sidecar): changing another one helps nobody."""
+    spec = deployment.get("spec", {}).get("template", {}).get("spec", {})
+    containers = spec.get("containers") or []
     if container_name:
-        for c in containers:
-            if c.get("name") == container_name:
-                return c
+        return next((c for c in [*containers, *(spec.get("initContainers") or [])]
+                     if c.get("name") == container_name), None)
     return containers[0] if containers else None
+
+
+def container_field(deployment: dict[str, Any], container_name: str) -> str:
+    """Which list of the pod spec the container is in (names are unique across both)."""
+    spec = deployment.get("spec", {}).get("template", {}).get("spec", {})
+    init = any(c.get("name") == container_name for c in spec.get("initContainers") or [])
+    return "initContainers" if init else "containers"
 
 
 def pod_is_ready(pod: dict[str, Any]) -> bool:

@@ -4,29 +4,20 @@ from __future__ import annotations
 from typing import Any
 
 
-def _container_patch(container_name: str, container_body: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "spec": {
-            "template": {
-                "spec": {
-                    "containers": [{"name": container_name, **container_body}]
-                }
-            }
-        }
-    }
+def container_patch(container_name: str, body: dict[str, Any], field: str = "containers") -> dict[str, Any]:
+    """`field` is "initContainers" for an init container (kube.container_field)."""
+    return {"spec": {"template": {"spec": {field: [{"name": container_name, **body}]}}}}
 
 
-def memory_limit_patch(container_name: str, memory: str) -> dict[str, Any]:
-    return _container_patch(
-        container_name,
-        {"resources": {"limits": {"memory": memory}, "requests": {"memory": memory}}},
-    )
+def memory_limit_patch(container_name: str, memory: str, field: str = "containers") -> dict[str, Any]:
+    body = {"resources": {"limits": {"memory": memory}, "requests": {"memory": memory}}}
+    return container_patch(container_name, body, field)
 
 
-def image_patch(container_name: str, image: str) -> dict[str, Any]:
-    return _container_patch(container_name, {"image": image})
+def image_patch(container_name: str, image: str, field: str = "containers") -> dict[str, Any]:
+    return container_patch(container_name, {"image": image}, field)
 
 
-def env_patch(container_name: str, name: str, value: str) -> dict[str, Any]:
+def env_patch(container_name: str, name: str, value: str, field: str = "containers") -> dict[str, Any]:
     # Strategic merge keys env entries by name, so this upserts DB_HOST etc.
-    return _container_patch(container_name, {"env": [{"name": name, "value": value}]})
+    return container_patch(container_name, {"env": [{"name": name, "value": value}]}, field)

@@ -234,7 +234,9 @@ Roll back from version 2 to version 1 (2 of its pods still work). This undoes: a
 
 Environment variables are listed by name only, because their values may be secret.
 
-It is not proposed when it can't help: the failing pod is from an older version, the image can't be pulled but the image didn't change, or the older version needs the same missing ConfigMap. If Argo CD or Flux manages the app, the agents only advise reverting the change in Git, because the tool would put the new version straight back. After the approval, repair looks again and does nothing if somebody has rolled out another version or the app works by now. If the older version fails too, the change is undone.
+If somebody left a note in the annotations of the Deployment, for example "on hold until Monday", the request shows it too. The agents can't tell a fault from something done on purpose, so read the note before you approve. Anyone who can edit the Deployment can write such a note.
+
+It is not proposed when it can't help: the failing pod is from an older version, the image can't be pulled but the image didn't change, only labels or annotations changed, or the older version needs the same missing ConfigMap. If Argo CD or Flux manages the app, the agents only advise reverting the change in Git, because the tool would put the new version straight back. After the approval, repair looks again and does nothing if somebody has rolled out another version or the app works by now. If the older version fails too, the change is undone.
 
 Only the Deployment has versions. Changes to a ConfigMap, a Secret or a database are not undone, so check that the older version still works with them before you approve. An app that was deleted and created again has no older versions to go back to.
 
