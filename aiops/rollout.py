@@ -140,6 +140,8 @@ def bad_versions(remediations: Iterable[dict], namespace: str, deployment: str) 
     for rem in remediations:
         target, status = rem["spec"]["target"], rem.get("status") or {}
         before = str(status.get("revisionBefore") or "")
+        if rem["spec"].get("action") == "restore_config":  # the ConfigMap was bad, not the version
+            continue
         if (target.get("namespace"), target.get("deployment")) != (namespace, deployment) or not before.isdigit():
             continue
         bad.add(int(before))
@@ -181,6 +183,13 @@ def last_change(deployment: dict, replicasets: list[dict], issue: PodIssue, bad:
 def suspicious(change: dict, window_minutes: int) -> bool:
     """New enough to be the likely cause, or never worked at all."""
     return bool(change) and window_minutes > 0 and (not change["finished"] or change["minutesAgo"] <= window_minutes)
+
+
+def up_to_date(deployment: dict) -> bool:
+    """Every replica runs the newest spec and is available."""
+    status, wanted = deployment.get("status") or {}, (deployment.get("spec") or {}).get("replicas", 1)
+    return (wanted > 0 and status.get("observedGeneration") == deployment["metadata"].get("generation")
+            and status.get("updatedReplicas") == status.get("availableReplicas") == status.get("replicas") == wanted)
 
 
 def recovered(pods: list[dict], seconds: int = 60, now: Optional[datetime] = None) -> bool:

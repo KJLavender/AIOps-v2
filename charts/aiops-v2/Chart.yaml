@@ -2,8 +2,8 @@ apiVersion: v2
 name: aiops-v2
 description: Finds failing pods, fixes them from a short list of allowed changes, checks the result and undoes fixes that don't work.
 type: application
-version: 0.2.1
-appVersion: "0.2.1"
+version: 0.3.0
+appVersion: "0.3.0"
 home: https://github.com/KJLavender/AIOps-v2
 sources:
   - https://github.com/KJLavender/AIOps-v2

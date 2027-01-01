@@ -32,11 +32,12 @@ It uses its own kubeconfig file, so your other clusters are not touched. To remo
 | Crashes because an environment variable is missing | Sets it to a value you listed | A rule, right away |
 | The health check asks for a page the app doesn't have | Changes the health check's path | The LLM suggests, a person approves |
 | A new version of the app doesn't start, or breaks within an hour | Goes back to the version before it | A rule suggests, a person approves |
+| A changed ConfigMap breaks the app ([off by default](#undoing-a-change-to-a-configmap)) | Puts the last content that worked back | A rule suggests, a person approves |
 | Running but never ready, for another reason | Restarts it | The LLM suggests, a person approves |
 
 A fix that has worked is remembered. If the same app breaks the same way again, it is applied without asking.
 
-For everything else, such as a crash in a version that had been running fine or a cluster without enough room, it reports the likely cause and changes nothing. It only changes Deployments.
+For everything else, such as a crash in a version that had been running fine or a cluster without enough room, it reports the likely cause and changes nothing. It only changes Deployments, and ConfigMaps if you turn that on.
 
 ## Why it is careful
 
@@ -134,9 +135,9 @@ This is the history of one real fix, taken from `status.history` of a Remediatio
 
 | Agent | What it does | Kubernetes rights (in watched namespaces) | Network |
 | --- | --- | --- | --- |
-| monitor | Finds failing pods, saves cleaned-up evidence, opens Incidents, removes old ones, records Outcomes, serves the web console and takes the approve / reject answers | Read pods, logs, events, Deployments, ReplicaSets | Kubernetes API only |
+| monitor | Finds failing pods, saves cleaned-up evidence, opens Incidents, removes old ones, records Outcomes, serves the web console and takes the approve / reject answers | Read pods, logs, events, Deployments, ReplicaSets (ConfigMaps if you turn on their history) | Kubernetes API only |
 | diagnose | Tries rules, then past Lessons, then a guarded web search, then the LLM, then a judge. Writes a Remediation proposal | None | API, Ollama, internet on port 443 |
-| repair | Rebuilds the change from the list of allowed actions against the live Deployment, checks it, patches it. Rolls back fixes that fail | Get and patch Deployments, read ReplicaSets and pods | API and pod network (for the pre-check). No internet |
+| repair | Rebuilds the change from the list of allowed actions against the live Deployment, checks it, patches it. Rolls back fixes that fail | Get and patch Deployments, read ReplicaSets and pods (get and patch ConfigMaps if you turn on their history) | API and pod network (for the pre-check). No internet |
 | validate | Waits for the rollout, checks the pod is Running, Ready and stable, records Lessons | Read Deployments, ReplicaSets, pods | API only |
 
 All four use the same image. You pick the role on the command line: `python -m agents <monitor|diagnose|repair|validate>`. They run as non-root with a read-only root filesystem, dropped capabilities and the `RuntimeDefault` seccomp profile.
@@ -179,7 +180,7 @@ These permissions were checked on a running cluster with `kubectl auth can-i` an
 | repair | no | yes | yes | no | no |
 | validate | no | no | no | no | no |
 
-- RBAC (Kubernetes permissions): one ServiceAccount per agent, with namespaced Roles only. [`deploy/generate_rbac.py`](deploy/generate_rbac.py) holds the table and generates `deploy/10-rbac.yaml`. No agent can read Secrets, delete workloads, or touch `kube-system` or `monitoring`.
+- RBAC (Kubernetes permissions): one ServiceAccount per agent, with namespaced Roles only. [`deploy/generate_rbac.py`](deploy/generate_rbac.py) holds the table and generates `deploy/10-rbac.yaml`. No agent can read Secrets, delete workloads, or touch `kube-system` or `monitoring`. ConfigMaps are out of reach too, unless you turn on their history.
 - The monitor can change one thing: the status of a Remediation that waits for approval (approve, reject, or expire it). It cannot touch workloads, and repair still re-checks everything after an approval.
 - NetworkPolicy (firewall rules for pods): everything in `aiops-system` is denied by default, then each agent gets the traffic it needs ([`deploy/30-networkpolicy.yaml`](deploy/30-networkpolicy.yaml)).
 - Evidence cleaning: passwords, tokens, bearer and basic auth headers, AWS keys, GitHub tokens, JWTs and `user:pass@` URLs are removed from logs and events. Environment variable values are never copied, only their names.
@@ -205,6 +206,7 @@ Fixes come from three places, and each gets a different level of trust:
 | Lesson (this exact fix already worked on this workload) | Applied automatically |
 | LLM | Passes every check above, then waits in `AwaitingApproval` |
 | Going back a version (`roll_back`), whoever proposed it | Waits in `AwaitingApproval` |
+| Putting an older ConfigMap back (`restore_config`) | Waits in `AwaitingApproval` |
 
 While it waits, diagnose sends an ntfy notification to the `aiops-approvals` topic with the target, the change, the confidence and the judge's scores, and two buttons. Each button sends a POST to the monitor console with a one-time token. Only the token's SHA-256 is stored on the Remediation, so reading the cluster objects is not enough to approve anything. A wrong token gets 403, a second answer gets 409, and a request nobody answers is rejected after an hour (`AIOPS_APPROVAL_TTL`).
 
@@ -238,9 +240,23 @@ If somebody left a note in the annotations of the Deployment, for example "on ho
 
 It is not proposed when it can't help: the failing pod is from an older version, the image can't be pulled but the image didn't change, only labels or annotations changed, or the older version needs the same missing ConfigMap. If Argo CD or Flux manages the app, the agents only advise reverting the change in Git, because the tool would put the new version straight back. After the approval, repair looks again and does nothing if somebody has rolled out another version or the app works by now. If the older version fails too, the change is undone.
 
-Only the Deployment has versions. Changes to a ConfigMap, a Secret or a database are not undone, so check that the older version still works with them before you approve. An app that was deleted and created again has no older versions to go back to.
+Only the Deployment has versions. Changes to a ConfigMap (see the next section), a Secret or a database are not undone, so check that the older version still works with them before you approve. An app that was deleted and created again has no older versions to go back to.
 
 This was tested on a kind cluster with nine small apps broken on purpose: a wrong image, a wrong command, a missing environment variable, a wrong probe path, a memory request no node can fit, and four where the right result was not a rollback: a person said no, somebody had already fixed the app, the older version failed too, and a deleted ConfigMap that both versions need.
+
+### Undoing a change to a ConfigMap
+
+Kubernetes keeps no older versions of a ConfigMap, so the agents can keep them for you. This is off by default, because it needs more permissions: the monitor may then read, and repair may change, every ConfigMap in the watched namespaces. To turn it on:
+
+```bash
+helm upgrade aiops charts/aiops-v2 -n aiops-system --reset-then-reuse-values --set configHistory.enabled=true
+```
+
+The monitor copies each ConfigMap your Deployments use into the agents' own namespace, and makes a new copy when it changes. A copy counts as good for an app once its pods have started with that content and have run without trouble for a minute. Pods that are still running with the old content prove nothing about the new one.
+
+When an app crashes or doesn't become ready after such a change, diagnose proposes putting the last good content back and restarting the app. Again there is no LLM involved, and a person always has to approve it. The request names the keys that changed, but not their values, because people do put passwords in ConfigMaps. It also names other apps that use the same ConfigMap. To see the values, look at the copies (`kubectl get configmap -n aiops-system -l aiops.homelab.dev/config-version=true`).
+
+After the approval, repair does nothing if somebody has changed the ConfigMap again or the app works by now. If the old content doesn't help, the new content is put back. For a ConfigMap managed by Argo CD, Flux or an operator there is only advice. A ConfigMap that was deleted is not created again, and one larger than 200 KB is not kept.
 
 ### About the confidence and judge scores
 
@@ -321,7 +337,7 @@ What this does not show:
 
 ![Grafana dashboard](docs/images/grafana-v2.png)
 
-- Each agent serves Prometheus metrics at `/metrics`, scraped through a ServiceMonitor. The names are `aiops_incidents_open`, `aiops_incidents_created_total`, `aiops_remediations_total{phase,source}`, `aiops_judge_total`, `aiops_guard_blocked_total`, `aiops_lessons` and `aiops_agent_last_loop_timestamp_seconds`.
+- Each agent serves Prometheus metrics at `/metrics`, scraped through a ServiceMonitor. The names are `aiops_incidents_open`, `aiops_incidents_created_total`, `aiops_remediations_total{phase,source}`, `aiops_judge_total`, `aiops_guard_blocked_total`, `aiops_lessons`, `aiops_namespaces_unreadable` and `aiops_agent_last_loop_timestamp_seconds`.
 - The Grafana dashboard "AIOps v2 (multi-agent)" is in [`deploy/50-dashboard.yaml`](deploy/50-dashboard.yaml). It shows open incidents, outcomes, refusals, lessons, agent health, judge and guard counts, decision records, and each agent's logs from Loki.
 - The monitor serves a read-only console (`/` and `/api/state`) that lists every incident with its remediation history and the evaluation behind it.
 
@@ -408,6 +424,7 @@ All agents read the same set of environment variables.
 | `AIOPS_APPROVAL_SOURCES` | `llm` | diagnose | Fix sources that need a person's approval (comma list, empty = none) |
 | `AIOPS_APPROVAL_ACTIONS` | `roll_back` | diagnose | Actions that always need a person's approval, whoever proposed them |
 | `AIOPS_BAD_ROLLOUT_WINDOW` | `60` | monitor, diagnose | Propose going back when the failing version is at most this many minutes old, or never came up; 0 = never |
+| `AIOPS_CONFIG_HISTORY` | `false` | monitor | Keep older versions of ConfigMaps, to undo a bad change. Without the chart, also apply `deploy/15-config-history.yaml` |
 | `AIOPS_APPROVAL_TTL` | `3600` | diagnose | Seconds before an unanswered request is rejected |
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | none | diagnose | ntfy topic URL for requests; the console address the phone's buttons call |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | How long Outcomes are kept |

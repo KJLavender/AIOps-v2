@@ -43,6 +43,12 @@ repair:
   imageFallbacks: {}       # e.g. {nginx: "nginx:1.27-alpine"}
   envDefaults: {}          # e.g. {DB_HOST: db.shop.svc.cluster.local}
 
+# Undo a bad change to a ConfigMap. Kubernetes keeps no older versions, so the monitor copies
+# the ConfigMaps your Deployments use into the agents' namespace. A person always has to approve.
+# This lets the monitor read, and repair change, every ConfigMap in the watched namespaces.
+configHistory:
+  enabled: false
+
 monitor:
   pollIntervalSeconds: 15
   cooldownSeconds: 600     # before the same problem is opened again

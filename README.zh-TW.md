@@ -32,11 +32,12 @@ bash deploy/quickstart.sh
 | 少了環境變數而當掉 | 設成你事先列好的值 | 規則，直接修 |
 | 健康檢查去問一個應用程式沒有的頁面 | 改健康檢查的路徑 | LLM 建議，人核可 |
 | 新版本起不來，或上線一小時內就壞掉 | 退回前一個版本 | 規則建議，人核可 |
+| 改了 ConfigMap 之後應用程式壞掉（[預設關閉](#還原-configmap-的改動)） | 換回最後一份能用的內容 | 規則建議，人核可 |
 | 在跑，但因為別的原因一直沒就緒 | 重新啟動 | LLM 建議，人核可 |
 
 有效的修法會記下來。同一個應用程式再發生同樣的問題，就直接照做，不用再問。
 
-其他問題，例如原本跑得好好的版本突然當機，或叢集空間不夠，它只回報可能的原因，不會去改。它只會改 Deployment。
+其他問題，例如原本跑得好好的版本突然當機，或叢集空間不夠，它只回報可能的原因，不會去改。它只會改 Deployment，如果你打開上面那個功能，也會改 ConfigMap。
 
 ## 怎麼避免改壞東西
 
@@ -134,9 +135,9 @@ sequenceDiagram
 
 | Agent | 做什麼 | Kubernetes 權限（在被監看的 namespace） | 網路 |
 | --- | --- | --- | --- |
-| monitor | 找出出問題的 pod，存下清理過的證據，開 Incident，刪除舊的，記錄 Outcome，提供網頁 console 並接收同意 / 拒絕 | 讀 pod、log、event、Deployment、ReplicaSet | 只連 Kubernetes API |
+| monitor | 找出出問題的 pod，存下清理過的證據，開 Incident，刪除舊的，記錄 Outcome，提供網頁 console 並接收同意 / 拒絕 | 讀 pod、log、event、Deployment、ReplicaSet（打開保留 ConfigMap 舊版本時，也讀 ConfigMap） | 只連 Kubernetes API |
 | diagnose | 依序試規則、過去的 Lesson、受保護的網路搜尋、LLM，最後交給評審。寫出 Remediation 提案 | 無 | API、Ollama、對外 443 port |
-| repair | 針對現況的 Deployment，依允許動作清單重新組出修改，檢查後再 patch。修復失敗時回滾 | 讀取並 patch Deployment，讀 ReplicaSet 和 pod | API 和 pod 網路（做預先檢查）。不能上網 |
+| repair | 針對現況的 Deployment，依允許動作清單重新組出修改，檢查後再 patch。修復失敗時回滾 | 讀取並 patch Deployment，讀 ReplicaSet 和 pod（打開保留 ConfigMap 舊版本時，也讀取並 patch ConfigMap） | API 和 pod 網路（做預先檢查）。不能上網 |
 | validate | 等 rollout 完成，確認 pod 是 Running、Ready 且穩定，記錄 Lesson | 讀 Deployment、ReplicaSet、pod | 只連 API |
 
 四個 agent 用同一個映像檔，啟動時在命令列指定角色：`python -m agents <monitor|diagnose|repair|validate>`。它們以非 root 執行，根目錄唯讀，移除多餘的 capabilities，並使用 `RuntimeDefault` seccomp。
@@ -179,7 +180,7 @@ lesson.aiops.homelab.dev/lesson-44255cd418cf  case6-readiness  NotReady  set_rea
 | repair | 不行 | 可以 | 可以 | 不行 | 不行 |
 | validate | 不行 | 不行 | 不行 | 不行 | 不行 |
 
-- RBAC（Kubernetes 的權限）：每個 agent 一個 ServiceAccount，只用限定 namespace 的 Role。權限表寫在 [`deploy/generate_rbac.py`](deploy/generate_rbac.py)，並由它產生 `deploy/10-rbac.yaml`。沒有任何 agent 能讀 Secret、刪除工作負載，或碰 `kube-system` 和 `monitoring`。
+- RBAC（Kubernetes 的權限）：每個 agent 一個 ServiceAccount，只用限定 namespace 的 Role。權限表寫在 [`deploy/generate_rbac.py`](deploy/generate_rbac.py)，並由它產生 `deploy/10-rbac.yaml`。沒有任何 agent 能讀 Secret、刪除工作負載，或碰 `kube-system` 和 `monitoring`。ConfigMap 也碰不到，除非你打開保留舊版本的功能。
 - monitor 只能改一件事：等待核可中的 Remediation 的狀態（同意、拒絕或過期）。它碰不到任何工作負載，而且核可之後 repair 還是會重新檢查一遍。
 - NetworkPolicy（pod 的防火牆規則）：`aiops-system` 內預設全部擋掉，再替每個 agent 開放它需要的連線（[`deploy/30-networkpolicy.yaml`](deploy/30-networkpolicy.yaml)）。
 - 證據清理：log 和 event 裡的密碼、token、bearer 與 basic 認證標頭、AWS 金鑰、GitHub token、JWT 和 `user:pass@` 形式的網址都會被移除。環境變數只複製名稱，從不複製值。
@@ -205,6 +206,7 @@ lesson.aiops.homelab.dev/lesson-44255cd418cf  case6-readiness  NotReady  set_rea
 | Lesson（同一個修法已經在這個工作負載上成功過） | 自動套用 |
 | LLM | 通過上面所有關卡後，停在 `AwaitingApproval` 等人決定 |
 | 退回前一版（`roll_back`），不管是誰提的 | 停在 `AwaitingApproval` 等人決定 |
+| 把 ConfigMap 換回舊內容（`restore_config`） | 停在 `AwaitingApproval` 等人決定 |
 
 等待期間，diagnose 會推播到 ntfy 的 `aiops-approvals` topic，內容有目標、要改什麼、信心分數、評審分數，以及兩個按鈕。按鈕會帶著一次性的 token 對 monitor console 送出 POST。Remediation 上只存 token 的 SHA-256，所以光是讀得到叢集物件，也沒辦法替人按同意。token 錯了回 403，重複回答回 409，一小時沒人回應就自動拒絕（`AIOPS_APPROVAL_TTL`）。
 
@@ -238,9 +240,23 @@ Roll back from version 2 to version 1 (2 of its pods still work). This undoes: a
 
 退回去也沒用的時候不會建議：出問題的 pod 屬於舊版本、映像檔拉不到但這次沒有換映像檔、只改了 label 或 annotation，或舊版本也需要同一個不見的 ConfigMap。如果應用程式由 Argo CD 或 Flux 管理，agent 只會建議到 Git 裡還原，因為這些工具會馬上把新版放回來。核可之後 repair 會再看一次，如果有人又上了別的版本，或應用程式已經恢復，就什麼都不做。如果舊版本也起不來，會把這次修改還原。
 
-有版本紀錄的只有 Deployment。ConfigMap、Secret 或資料庫的改動不會跟著還原，所以核可前請先確認舊版本還能搭配它們運作。刪掉再重建的應用程式沒有舊版本可以退。
+有版本紀錄的只有 Deployment。ConfigMap（見下一節）、Secret 或資料庫的改動不會跟著還原，所以核可前請先確認舊版本還能搭配它們運作。刪掉再重建的應用程式沒有舊版本可以退。
 
 這個功能在 kind 叢集上，用九個故意弄壞的小應用程式測過。五個是真的該退回的：映像檔錯誤、指令錯誤、少了環境變數、健康檢查路徑錯誤、memory 要求大到沒有節點放得下。另外四個不該退回：人拒絕了、已經有人修好了、舊版本也起不來，以及兩個版本都需要的 ConfigMap 被刪掉。
+
+### 還原 ConfigMap 的改動
+
+Kubernetes 不會保留 ConfigMap 的舊版本，所以可以讓 agent 幫你留。這個功能預設關閉，因為需要多給權限：打開後，monitor 可以讀取、repair 可以修改監看範圍內的所有 ConfigMap。打開的方法：
+
+```bash
+helm upgrade aiops charts/aiops-v2 -n aiops-system --reset-then-reuse-values --set configHistory.enabled=true
+```
+
+Deployment 有用到的 ConfigMap，monitor 會複製一份到 agent 自己的 namespace，內容有變就再存一份。應用程式的 pod 用這份內容啟動，而且順利跑滿一分鐘，這份才算是「好的」。還在用舊內容跑的 pod，不能證明新內容沒問題。
+
+如果改了 ConfigMap 之後，應用程式當掉或一直沒有就緒，diagnose 會建議換回最後一份好的內容，再重新啟動應用程式。這同樣不靠 LLM，而且一定要人核可。核可單會列出改了哪些項目，但不列出值，因為真的有人會把密碼放在 ConfigMap。如果還有別的應用程式也用同一個 ConfigMap，也會列出來。想看值，可以直接看存下來的那幾份（`kubectl get configmap -n aiops-system -l aiops.homelab.dev/config-version=true`）。
+
+核可之後，如果有人又改過這個 ConfigMap，或應用程式已經恢復，repair 就什麼都不做。如果換回舊內容也沒用，會把新內容放回去。由 Argo CD、Flux 或 operator 管理的 ConfigMap 只會給建議。被刪掉的 ConfigMap 不會重新建立，超過 200 KB 的不會保留。
 
 ### 關於信心分數和評審分數
 
@@ -321,7 +337,7 @@ Lesson 還是留在 Kubernetes。它會直接套用、不問人，所以 Elastic
 
 ![Grafana dashboard](docs/images/grafana-v2.png)
 
-- 每個 agent 在 `/metrics` 提供 Prometheus 指標，由 ServiceMonitor 抓取。名稱有 `aiops_incidents_open`、`aiops_incidents_created_total`、`aiops_remediations_total{phase,source}`、`aiops_judge_total`、`aiops_guard_blocked_total`、`aiops_lessons` 和 `aiops_agent_last_loop_timestamp_seconds`。
+- 每個 agent 在 `/metrics` 提供 Prometheus 指標，由 ServiceMonitor 抓取。名稱有 `aiops_incidents_open`、`aiops_incidents_created_total`、`aiops_remediations_total{phase,source}`、`aiops_judge_total`、`aiops_guard_blocked_total`、`aiops_lessons`、`aiops_namespaces_unreadable` 和 `aiops_agent_last_loop_timestamp_seconds`。
 - Grafana 儀表板「AIOps v2 (multi-agent)」放在 [`deploy/50-dashboard.yaml`](deploy/50-dashboard.yaml)。內容有未解決的 incident、處理結果、被拒絕的提案、Lesson、agent 健康狀態、評審與過濾器的次數、決策紀錄，以及從 Loki 來的各 agent log。
 - monitor 提供唯讀的 console（`/` 和 `/api/state`），列出每個 incident 的修復歷史和背後的評估。
 
@@ -408,6 +424,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 | `AIOPS_APPROVAL_SOURCES` | `llm` | diagnose | 哪些來源的修法需要人同意（逗號分隔，空白代表都不用） |
 | `AIOPS_APPROVAL_ACTIONS` | `roll_back` | diagnose | 不管是誰提的，都一定要人核可的動作 |
 | `AIOPS_BAD_ROLLOUT_WINDOW` | `60` | monitor、diagnose | 壞掉的版本上線不超過這麼多分鐘，或從來沒起來過，才建議退回；0 = 不建議 |
+| `AIOPS_CONFIG_HISTORY` | `false` | monitor | 保留 ConfigMap 的舊版本，改壞時可以還原。不用 chart 安裝時，還要套用 `deploy/15-config-history.yaml` |
 | `AIOPS_APPROVAL_TTL` | `3600` | diagnose | 幾秒沒人回應就自動拒絕 |
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | 無 | diagnose | 推播核可請求的 ntfy topic 網址；手機按鈕要連的 console 位址 |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | Outcome 保留幾天 |

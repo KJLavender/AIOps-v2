@@ -16,11 +16,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
-from aiops import actions, crd, guard, rollout
+from aiops import actions, confighistory, crd, guard, rollout
 from aiops.config import Config
 from aiops.evidence import EvidenceKube
 from aiops.judge import Judge
-from aiops.kube import container_from_deployment
+from aiops.kube import KubectlError, container_from_deployment
 from aiops.llm import LLMAnalyzer
 from aiops.llm.base import LLMInput
 from aiops.metrics import METRICS
@@ -85,7 +85,8 @@ class Decider:
         diag = self.rules.diagnose(issue, ctx)
         if diag is None or (not diag.auto_fixable and diag.forward_to_kb):
             lesson = self._lesson(spec, lessons)
-            undo = self._roll_back(spec, issue, diag, history) if lesson is None else None
+            undo = None if lesson else (self._roll_back(spec, issue, diag, history)
+                                        or self._restore_config(spec, issue, diag, history))
             if lesson is not None:
                 diag = lesson
             elif undo is not None:
@@ -163,6 +164,33 @@ class Decider:
             + (f" ({ready} of its pods still work)" if ready else "") + f". This undoes: {undoes}",
             confidence=0.9 if ready else 0.7, auto_fixable=True,
             proposed_action=rollout.ACTION, action_params=params)
+
+    def _restore_config(self, spec: dict, issue: PodIssue, diag: Optional[Diagnosis],
+                        history: list[dict]) -> Optional[Diagnosis]:
+        """A changed ConfigMap looks like the cause: propose the last content that worked. No LLM involved."""
+        change, target = (spec.get("evidence") or {}).get("configChange") or {}, spec["target"]
+        if issue.symptom not in confighistory.SYMPTOMS or not confighistory.suspicious(
+                change, self.config.bad_rollout_window_minutes):
+            return None
+        name, params = change["configMap"], {k: change[k] for k in ("configMap", "from", "to")}
+        if any(crd.phase(r) in (crd.ROLLED_BACK, crd.FAILED, crd.REJECTED)
+               and same_fix(r, target, confighistory.ACTION, params) for r in history):
+            return None
+        undoes = "; ".join(change["changes"])
+        cause = (f"{diag.root_cause if diag else issue.symptom.value}, after the ConfigMap {name} was changed "
+                 f"{change['minutesAgo']} min ago: {undoes}")
+        if change.get("managedBy"):
+            return Diagnosis(DiagnosisSource.RULE, issue.symptom, cause,
+                             f"Revert the last change to the ConfigMap {name} where it is made "
+                             f"({change['managedBy']} manages it): {undoes}", confidence=0.8)
+        others = change.get("alsoUsedBy") or []
+        return Diagnosis(
+            DiagnosisSource.RULE, issue.symptom, cause,
+            f"Put the ConfigMap {name} back to the last content {target['deployment']} worked with, and restart "
+            f"{target['deployment']}. This undoes: {undoes}"
+            + (f". Also used by: {', '.join(others[:5])}" if others else ""),
+            confidence=0.7 if change["workedBefore"] else 0.9, auto_fixable=True,
+            proposed_action=confighistory.ACTION, action_params=params)
 
     def _ask_llm(self, issue: PodIssue, ctx: RuleContext, ekube: EvidenceKube,
                  trace: dict) -> Optional[Diagnosis]:
@@ -282,15 +310,22 @@ class DiagnoseAgent:
         if auto and approval.needs_approval(self.config, rem_spec["source"], rem_spec["action"]):
             token, rem_spec["approval"] = approval.new_request(self.config)
         rem_phase = crd.AWAITING_APPROVAL if token else crd.PROPOSED if auto else crd.RECOMMENDED
-        rem = self.store.create(
-            "Remediation", rem_spec, name=inc["metadata"]["name"], owner=inc,
-            labels={f"{crd.GROUP}/namespace": rem_spec["target"]["namespace"],
-                    f"{crd.GROUP}/source": rem_spec["source"]},
-            status={"phase": rem_phase, "message": rem_spec["summary"][:300]})
-        prefix = "waiting for approval: " if token else "fix proposed: " if auto else "recommendation: "
+        try:
+            rem = self.store.create(
+                "Remediation", rem_spec, name=inc["metadata"]["name"], owner=inc,
+                labels={f"{crd.GROUP}/namespace": rem_spec["target"]["namespace"],
+                        f"{crd.GROUP}/source": rem_spec["source"]},
+                status={"phase": rem_phase, "message": rem_spec["summary"][:300]})
+        except KubectlError as exc:
+            if "AlreadyExists" not in str(exc):
+                raise
+            rem, token = self._half_written(inc["metadata"]["name"]), None
+            rem_spec, auto = rem["spec"], rem["spec"]["autoApply"]
+        waiting = crd.phase(rem) == crd.AWAITING_APPROVAL
+        prefix = "waiting for approval: " if waiting else "fix proposed: " if auto else "recommendation: "
         self.store.set_status(inc, crd.PROPOSED if auto else crd.UNRESOLVED, prefix + rem_spec["summary"][:200],
                               remediation=rem["metadata"]["name"])
-        if token:
+        if waiting:
             approval.notify(self.config, rem, token)
         METRICS.inc("aiops_remediations_proposed_total", source=rem_spec["source"],
                     auto="true" if auto else "false")
@@ -300,3 +335,16 @@ class DiagnoseAgent:
         log.info("%s -> %s (%s, auto=%s)", inc["metadata"]["name"], rem_spec["action"] or "recommendation",
                  rem_spec["source"], auto)
         return rem
+
+    def _half_written(self, name: str) -> dict:
+        """A restart cut us off after creating the Remediation. Without a phase nobody picks it up, and
+        the app would never be looked at again, so finish what was started."""
+        rem = self.store.get("remediations", name)
+        if rem is None:
+            raise KubectlError(f"cannot read the Remediation {name}")
+        if crd.phase(rem):
+            return rem
+        spec = rem["spec"]
+        return self.store.set_status(
+            rem, crd.AWAITING_APPROVAL if spec.get("approval") else crd.PROPOSED if spec["autoApply"]
+            else crd.RECOMMENDED, spec["summary"][:300])

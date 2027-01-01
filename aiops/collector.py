@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from .config import Config
-from .kube import KubeClient
+from .kube import KubeClient, KubectlError
+from .metrics import METRICS
 from .models import WATCHED_SYMPTOMS, PodIssue, Symptom
 
 log = logging.getLogger("aiops.collector")
@@ -24,12 +25,26 @@ class Collector:
     def __init__(self, kube: KubeClient, config: Config) -> None:
         self.kube = kube
         self.config = config
+        self._unreadable: set[Optional[str]] = set()
 
     def list_watched_pods(self) -> list[dict[str, Any]]:
         namespaces = [None] if self.config.all_namespaces else self.config.namespaces
         pods: list[dict[str, Any]] = []
+        failed: dict[Optional[str], KubectlError] = {}
         for ns in namespaces:
-            pods.extend(self.kube.list_pods(namespace=ns))
+            try:
+                pods.extend(self.kube.list_pods(namespace=ns))
+            except KubectlError as exc:
+                failed[ns] = exc
+        if len(failed) == len(namespaces) and failed:
+            raise next(iter(failed.values()))  # the API server is away, not one namespace
+        # One namespace that was deleted must not hide the broken pods in all the others.
+        for ns in set(failed) - self._unreadable:
+            log.warning("cannot look at namespace %s, going on without it: %s", ns, str(failed[ns])[:200])
+        for ns in self._unreadable - set(failed):
+            log.info("can look at namespace %s again", ns)
+        self._unreadable = set(failed)
+        METRICS.set("aiops_namespaces_unreadable", len(failed))
         return pods
 
     def scan(self) -> list[PodIssue]:

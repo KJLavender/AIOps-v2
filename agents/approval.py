@@ -2,7 +2,7 @@
 
 Rules and verified Lessons are applied automatically. A fix from a source in
 AIOPS_APPROVAL_SOURCES (default: llm), or an action in AIOPS_APPROVAL_ACTIONS
-(default: roll_back), passes every check as before, then waits in phase
+(default: roll_back; restore_config always), passes every check as before, then waits in phase
 AwaitingApproval. diagnose sends an ntfy notification with
 "approve" / "reject" buttons; each button POSTs to the monitor console with a
 one-time token. Only the token's SHA-256 is stored on the Remediation.
@@ -26,7 +26,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from aiops import crd
+from aiops import confighistory, crd
 from aiops.config import Config
 from aiops.metrics import METRICS
 
@@ -34,7 +34,9 @@ log = logging.getLogger("agents.approval")
 
 
 def needs_approval(config: Config, source: str, action: Optional[str] = None) -> bool:
-    return source in config.approval_sources or action in config.approval_actions
+    # restore_config is not a setting: an installation from before it existed doesn't list it.
+    return (source in config.approval_sources or action in config.approval_actions
+            or action == confighistory.ACTION)
 
 
 def new_request(config: Config) -> tuple[str, dict]:
@@ -54,8 +56,8 @@ def expired(rem: dict) -> bool:
     return expires is None or crd.age_seconds(expires) > 0
 
 
-def notify(config: Config, rem: dict, token: str) -> bool:
-    """Push the request with approve / reject buttons. False if nothing was sent."""
+def notify(config: Config, rem: dict, token: Optional[str]) -> bool:
+    """Push the request with approve / reject buttons (none without a token). False if nothing was sent."""
     if not config.approval_ntfy_url:
         return False
     spec, name = rem["spec"], rem["metadata"]["name"]
@@ -70,7 +72,7 @@ def notify(config: Config, rem: dict, token: str) -> bool:
     lines.append(f"Expires {spec['approval']['expiresAt']}. CLI: python -m agents.approval {name} approve")
     body = {"topic": topic, "title": f"🔧 Approve fix for {target}?", "message": "\n".join(lines),
             "tags": ["wrench"], "priority": 4}
-    if config.console_url:
+    if config.console_url and token:
         url = f"{config.console_url}/api/approval/{name}?token={token}"
         body["actions"] = [
             {"action": "http", "label": "Approve", "url": url + "&decision=approve", "method": "POST", "clear": True},

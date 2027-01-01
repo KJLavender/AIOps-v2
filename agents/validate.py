@@ -12,7 +12,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
-from aiops import crd, rollout
+from aiops import confighistory, crd
 from aiops.config import Config
 from aiops.kube import KubeClient
 from aiops.metrics import METRICS
@@ -68,7 +68,7 @@ class ValidateAgent:
             self.store.set_status(rem, crd.VALIDATED, result.detail)
             if inc:
                 self.store.set_status(inc, crd.RESOLVED, f"fixed: {spec['summary'][:200]}")
-            if spec.get("action") != rollout.ACTION:  # "go back one" is no recipe for next time
+            if not confighistory.is_ours(spec.get("action")):  # "go back one" is no recipe for next time
                 self.learn(spec)
             METRICS.inc("aiops_remediations_total", phase="validated", source=spec.get("source", ""))
             log.info("validated %s (%s)", rem["metadata"]["name"], result.detail)

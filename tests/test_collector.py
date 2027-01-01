@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from aiops.collector import Collector
 from aiops.config import Config
+from aiops.kube import KubectlError
 from aiops.models import Symptom
 
 
@@ -159,3 +162,22 @@ def test_a_pod_being_deleted_is_not_an_issue():
     assert _analyze(pod) == []
     del pod["metadata"]["deletionTimestamp"]
     assert len(_analyze(pod)) == 1
+
+
+def test_one_deleted_namespace_does_not_hide_the_others(caplog):
+    # Found by the repair exam: a watched namespace was deleted and the monitor saw nothing at all.
+    class Kube:
+        gone = {"b"}
+
+        def list_pods(self, namespace=None, selector=None):
+            if namespace in self.gone:
+                raise KubectlError("Forbidden")
+            return [{"metadata": {"name": namespace}}]
+    kube = Kube()
+    collector = Collector(kube, Config(all_namespaces=False, namespaces=["a", "b", "c"]))
+    for _ in range(3):
+        assert [p["metadata"]["name"] for p in collector.list_watched_pods()] == ["a", "c"]
+    assert caplog.text.count("cannot look at namespace b") == 1  # not every 15 seconds
+    kube.gone = {"a", "b", "c"}
+    with pytest.raises(KubectlError):  # nothing readable: that is an outage, the watchdog has to notice
+        collector.list_watched_pods()

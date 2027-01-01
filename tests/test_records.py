@@ -121,3 +121,11 @@ def test_lessons(records, store):
                                        "rootCause": "wrong path", "verifiedAt": "2026-12-27T10:52:09Z"})
     lesson = records.list_lessons()["lessons"][0]
     assert (lesson["app"], lesson["params"]) == ("a", {"path": "/"}) and lesson["verifiedAt"].startswith("2026-12-")
+
+
+def test_a_rule_that_had_to_ask_did_not_act_alone(records, store):
+    name = problem(store, "a", source="rule", action="roll_back")
+    store.set_status(store.get("remediations", name), crd.VALIDATED, "done", approvedBy="ntfy")
+    out = records.list_incidents()
+    assert (out["fixedWithoutAsking"], out["fixedAfterApproval"]) == (0, 1)
+    assert "person approved" in out["problems"][0]["latestFirst"][0]["how"]

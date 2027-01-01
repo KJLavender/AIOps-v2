@@ -12,6 +12,7 @@
       "AIOPS_MAX_MEMORY" $v.repair.maxMemory }}
 {{- $env := dict
       "monitor" (dict
+        "AIOPS_CONFIG_HISTORY" (default false ($v.configHistory).enabled)
         "AIOPS_INCIDENT_COOLDOWN" $v.monitor.cooldownSeconds
         "AIOPS_NOT_READY_GRACE" $v.monitor.notReadySeconds
         "AIOPS_RETENTION_DAYS" $v.monitor.retentionDays)

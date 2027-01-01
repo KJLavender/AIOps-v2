@@ -26,6 +26,14 @@ def test_rbac_files_are_up_to_date():   # if this fails: python deploy/generate_
     gen = generator()
     assert read(CHART / "templates" / "rbac.yaml") == gen.chart()
     assert read(ROOT / "deploy" / "10-rbac.yaml") == gen.plain(["aiops-demo", "travel", "github"])
+    assert read(ROOT / "deploy" / "15-config-history.yaml") == gen.config_history(["aiops-demo", "travel", "github"])
+
+
+def test_only_repair_may_change_a_configmap_and_diagnose_never_sees_one():
+    gen = generator()
+    assert set(gen.CONFIG_SYSTEM) == set(gen.CONFIG_WATCHED) == {"monitor", "repair"}
+    assert gen.CONFIG_WATCHED["monitor"][0][2] == ["get", "list"]
+    assert "configmaps" not in str(gen.SYSTEM_RULES) + str(gen.WATCHED_RULES)  # off unless asked for
 
 
 def test_every_setting_is_one_the_agents_read():

@@ -9,7 +9,7 @@ live Deployment, rebuilds the change from (action, params) through the
 catalog - re-checking limits and operator allowlists - pre-checks a new probe
 path on the running pod, and only then patches. Failed validations come back
 here for `kubectl rollout undo`. An approved `roll_back` goes the same way, to the
-version named in the proposal.
+version named in the proposal. `restore_config` puts an older ConfigMap back (confighistory.py).
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Iterable, Optional
 
-from aiops import actions, crd, rollout
+from aiops import actions, confighistory, crd, rollout
 from aiops.config import Config
 from aiops.kube import KubeClient, KubectlError, container_from_deployment, deployment_selector
 from aiops.metrics import METRICS
@@ -66,6 +66,7 @@ class Repairer:
         self.kube = kube
         self.store = store
         self.http_status = http_status
+        self.history = confighistory.History(kube, config.system_namespace)
         self._resumed = False
         for p in ("applied", "rejected", "rolled_back"):  # start at 0 so increase() sees the first
             for src in ("rule", "kb", "llm"):
@@ -94,6 +95,12 @@ class Repairer:
             namespace, selector = spec["target"]["namespace"], deployment_selector(deployment)
             plan = rollout.plan(deployment, self.kube.list_replicasets(namespace, selector),
                                 spec.get("params") or {}, bad)
+            if rollout.recovered(self.kube.list_pods(namespace=namespace, selector=selector)):
+                raise actions.UnsafeAction("the app works again")
+            return plan
+        if spec["action"] == confighistory.ACTION:
+            namespace, selector = spec["target"]["namespace"], deployment_selector(deployment)
+            plan = confighistory.plan(self.history, deployment, namespace, spec.get("params") or {})
             if rollout.recovered(self.kube.list_pods(namespace=namespace, selector=selector)):
                 raise actions.UnsafeAction("the app works again")
             return plan
@@ -133,7 +140,13 @@ class Repairer:
         if plan.undo_to:
             rc, out, err = self.kube.rollout_undo(target["namespace"], target["deployment"], plan.undo_to)
         else:
-            rc, out, err = self.kube.patch("deployment", target["deployment"], target["namespace"], plan.patch)
+            rc = 0
+            if plan.config:
+                rc, out, err = self.history.put(target["namespace"], spec["params"]["configMap"], **plan.config)
+            if rc == 0:
+                rc, out, err = self.kube.patch("deployment", target["deployment"], target["namespace"], plan.patch)
+                if rc != 0 and plan.config:  # no half repairs
+                    confighistory.undo(self.history, target["namespace"], spec["params"])
         if rc != 0:
             self._reject(rem, f"change failed: {(err or out).strip()}")
             return
@@ -165,6 +178,12 @@ class Repairer:
     # --- rollback ------------------------------------------------------------
     def rollback(self, rem: dict) -> None:
         target = rem["spec"]["target"]
+        if rem["spec"].get("action") == confighistory.ACTION:
+            problem = confighistory.undo(self.history, target["namespace"], rem["spec"]["params"])
+            if problem:
+                self.store.set_status(rem, crd.REJECTED, f"rollback: {problem}"[:300])
+                self._incident(rem, crd.UNRESOLVED, f"the fix did not help and could not be undone: {problem}"[:300])
+                return
         rc, out, err = self.kube.rollout_undo(target["namespace"], target["deployment"])
         detail = (out if rc == 0 else err or out).strip()
         self.store.set_status(rem, crd.ROLLED_BACK if rc == 0 else crd.REJECTED,

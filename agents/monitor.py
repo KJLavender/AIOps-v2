@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from aiops import casebook, crd, evidence, rollout
+from aiops import casebook, confighistory, crd, evidence, rollout
 from aiops.collector import Collector
 from aiops.config import Config
 from aiops.kube import KubeClient, KubectlError, container_from_deployment, deployment_selector
@@ -30,13 +30,6 @@ def fingerprint(issue: PodIssue, deployment: Optional[dict]) -> str:
     return crd.short_hash(f"{issue.namespace}/{generation}/{issue.symptom.value}")
 
 
-def _healthy(deployment: dict) -> bool:
-    """Every replica runs the newest spec and is available."""
-    status, wanted = deployment.get("status") or {}, (deployment.get("spec") or {}).get("replicas", 1)
-    return (wanted > 0 and status.get("observedGeneration") == deployment["metadata"].get("generation")
-            and status.get("updatedReplicas") == status.get("availableReplicas") == status.get("replicas") == wanted)
-
-
 class Monitor:
     def __init__(self, config: Config, kube: KubeClient, store: crd.Store) -> None:
         self.config = config
@@ -44,6 +37,7 @@ class Monitor:
         self.store = store
         self.collector = Collector(kube, config)
         self._in_casebook: set[str] = set()
+        self.history = confighistory.History(kube, config.system_namespace) if config.config_history else None
 
     def step(self) -> None:
         incidents = self.store.list("incidents")
@@ -58,6 +52,7 @@ class Monitor:
         METRICS.set("aiops_incidents_open", open_count)
         METRICS.set("aiops_lessons", len(self.store.list("lessons")))
 
+        self.record_configs()
         for issue in self.collector.scan():
             deployment_name, deployment = self.kube.get_owner_deployment(issue.namespace, issue.pod)
             if not deployment_name and self._gone(issue):
@@ -75,6 +70,13 @@ class Monitor:
         self.bookkeeping()
         if casebook.enabled(self.config):
             self.fill_casebook(incidents, latest)
+
+    def record_configs(self) -> None:
+        for namespace in self.config.namespaces if self.history else []:
+            try:
+                self.history.record(namespace)
+            except KubectlError as exc:  # finding broken pods matters more
+                log.warning("cannot keep the ConfigMap versions of %s: %s", namespace, exc)
 
     def _gone(self, issue: PodIssue) -> bool:
         """A pod replaced since the scan has no owner to look up. Without this check it got an
@@ -107,7 +109,7 @@ class Monitor:
                 continue
             if outcome["result"] not in casebook.KNOWN:  # never tried, so it proves nothing
                 continue
-            if outcome["action"] == rollout.ACTION:  # version numbers say nothing about another app
+            if confighistory.is_ours(outcome["action"]):  # version numbers say nothing about another app
                 continue
             doc = casebook.case(by_name[name], result=outcome["result"], source=outcome["source"],
                                 fix=casebook.fix_text(outcome["action"], outcome["params"]),
@@ -134,7 +136,7 @@ class Monitor:
         if container is None:  # renamed or removed: nothing to compare
             return True
         changes = casebook.spec_changes(before, evidence.container_summary(container))
-        if not changes or not _healthy(live):
+        if not changes or not rollout.up_to_date(live):
             return True
         fix = "; ".join(changes)[:300]
         if not casebook.save(self.config, casebook.case(inc, result=casebook.BY_HAND, fix=fix, source="person")):
@@ -163,6 +165,15 @@ class Monitor:
         change = self._last_change(issue, deployment_name, deployment)
         if change:
             found["lastChange"] = change
+        if self.history and deployment and issue.symptom in confighistory.SYMPTOMS:
+            try:
+                config_change = self.history.last_change(deployment, issue)
+            except KubectlError as exc:
+                log.warning("cannot compare the ConfigMaps of %s/%s: %s", issue.namespace, deployment_name, exc)
+                config_change = {}
+            if config_change:
+                written = config_change.pop("notes") + found.get("notes", [])
+                found.update(configChange=config_change, **({"notes": written[:2]} if written else {}))
         if casebook.enabled(self.config):
             found["pastCases"], found["pastCasesNote"] = casebook.similar(
                 self.config, issue.symptom.value, found)

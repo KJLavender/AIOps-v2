@@ -528,3 +528,31 @@ def test_monitor_bookkeeping_expires_records_and_prunes(config, store, monkeypat
     assert crd.phase(store.get("remediations", name)) == crd.REJECTED
     assert store.get("outcomes", name)["spec"]["result"] == "rejected"
     assert store.get("outcomes", "old") is None
+
+
+@pytest.mark.parametrize("sources, phase, buttons", [([], crd.PROPOSED, None), (["rule"], crd.AWAITING_APPROVAL, 0)])
+def test_a_restart_between_creating_a_remediation_and_its_status(config, store, monkeypatch, sources, phase, buttons):
+    # Found by the repair exam: the Remediation had no phase, so the app was never repaired.
+    config.approval_sources, config.approval_ntfy_url = sources, "http://ntfy.example/t"
+    config.console_url = "http://console.example"
+    sent = []
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=10: sent.append(json.loads(req.data)) or _Resp())
+    inc = store.create("Incident", incident_spec("OOMKilled", dep=deployment(memory="64Mi")), status={"phase": crd.OPEN})
+    name, real = inc["metadata"]["name"], store.set_status
+
+    def killed(obj, *a, **k):
+        if obj["kind"] == "Remediation":
+            raise KeyboardInterrupt
+        return real(obj, *a, **k)
+    monkeypatch.setattr(store, "set_status", killed)
+    with pytest.raises(KeyboardInterrupt):
+        DiagnoseAgent(config, store, decider(config)).handle(inc)
+    monkeypatch.setattr(store, "set_status", real)
+    assert crd.phase(store.get("remediations", name)) == "" and crd.phase(store.get("incidents", name)) == crd.DIAGNOSING
+
+    def exists(*a, **k):
+        raise KubectlError('Error from server (AlreadyExists): remediations "x" already exists')
+    monkeypatch.setattr(store, "create", exists)
+    rem = DiagnoseAgent(config, store, decider(config)).handle(store.get("incidents", name))
+    assert crd.phase(rem) == phase and crd.phase(store.get("incidents", name)) == crd.PROPOSED
+    assert [len(s.get("actions", [])) for s in sent] == ([] if buttons is None else [buttons])

@@ -57,11 +57,20 @@ def _change(remediation: Optional[dict]) -> str:
     return _text(applied[-1] if applied else remediation["spec"].get("summary"))
 
 
+def _asked(remediation: Optional[dict]) -> bool:
+    """Did a person approve it? Going back to an older version is a rule's idea, and still waits for one."""
+    rem = remediation or {}
+    return (rem.get("spec") or {}).get("source") == "llm" or bool((rem.get("status") or {}).get("approvedBy"))
+
+
 def _result(incident: dict, remediation: Optional[dict]) -> dict[str, Any]:
     phase, fix = crd.phase(incident), crd.phase(remediation or {})
     if phase == crd.RESOLVED:
         source = (remediation or {}).get("spec", {}).get("source")
-        out = {"result": "fixed", "how": _HOW.get(source, "recovered without a fix from here"),
+        how = _HOW.get(source, "recovered without a fix from here")
+        if source in ("rule", "kb") and _asked(remediation):
+            how = "a built-in rule proposed the fix and a person approved it"
+        out = {"result": "fixed", "how": how,
                "secondsToFix": _seconds_to_fix(incident)}
     elif phase in crd.ACTIVE_INCIDENT:
         waiting = phase == crd.DISCUSSING or fix == crd.AWAITING_APPROVAL
@@ -112,9 +121,8 @@ class RecordTools:
         for inc in recent:
             name, rem = inc["metadata"]["name"], remediations.get(inc["metadata"]["name"])
             result = _result(inc, rem)
-            asked = (rem or {}).get("spec", {}).get("source") == "llm"
             count = {"in progress": "inProgress", "not fixed": "notFixed", "duplicate": "duplicates"}.get(
-                result["result"], "fixedAfterApproval" if asked else "fixedWithoutAsking")
+                result["result"], "fixedAfterApproval" if _asked(rem) else "fixedWithoutAsking")
             counts[count] += 1
             target = inc["spec"]["target"]
             fixed.setdefault(count, {})[target.get("deployment") or target.get("pod")] = True  # keeps the order

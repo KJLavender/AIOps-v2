@@ -53,6 +53,7 @@ class ActionPlan:
     patch: dict[str, Any]
     summary: str
     undo_to: str = ""  # roll_back only (rollout.py): the version to return to, instead of a patch
+    config: Optional[dict[str, Any]] = None  # restore_config only (confighistory.py): the ConfigMap, now and as wanted
 
 
 def allowed_for(symptom: Symptom, source: str = "llm") -> tuple[str, ...]:

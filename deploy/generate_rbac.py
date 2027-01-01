@@ -1,7 +1,7 @@
 """Generate the RBAC files: one ServiceAccount per agent, least privilege.
 
-Writes deploy/10-rbac.yaml and the Helm chart's templates/rbac.yaml, so the
-permissions below are the only copy.
+Writes deploy/10-rbac.yaml, deploy/15-config-history.yaml and the Helm chart's
+templates/rbac.yaml, so the permissions below are the only copy.
 
     python deploy/generate_rbac.py   (edit WATCHED below, then re-run)
     python deploy/generate_rbac.py aiops-demo > other-cluster.yaml   (these namespaces only, to stdout)
@@ -12,6 +12,11 @@ permissions below are the only copy.
 | diagnose | read Incidents, create Remediations, read Lessons | nothing                   |
 | repair   | update Remediations/Incidents                 | patch Deployments, read RS/pods |
 | validate | update Remediations/Incidents, write Lessons   | read Deployments, RS, pods    |
+
+Only with AIOPS_CONFIG_HISTORY (the chart's configHistory.enabled, or 15-config-history.yaml):
+
+| monitor  | keep copies of ConfigMaps                      | read ConfigMaps               |
+| repair   | read those copies                              | patch ConfigMaps              |
 """
 import os
 import sys
@@ -63,6 +68,15 @@ WATCHED_RULES = {
         (["apps"], ["deployments", "replicasets"], ["get", "list", "watch"]),
         ([""], ["pods"], ["get", "list"]),
     ],
+}
+
+CONFIG_SYSTEM = {
+    "monitor": [([""], ["configmaps"], ["get", "list", "create", "patch", "delete"])],
+    "repair": [([""], ["configmaps"], ["get"])],
+}
+CONFIG_WATCHED = {
+    "monitor": [([""], ["configmaps"], ["get", "list"])],
+    "repair": [([""], ["configmaps"], ["get", "patch"])],
 }
 
 
@@ -119,6 +133,15 @@ def plain(watched):
     return HEADER + "\n" + "\n---\n".join(docs) + "\n"
 
 
+def config_history(watched):
+    docs = []
+    for agent in CONFIG_SYSTEM:
+        docs.append(role(f"aiops-{agent}-config", SYSTEM, CONFIG_SYSTEM[agent], agent))
+        docs += [role(f"aiops-v2-{agent}-config", ns, CONFIG_WATCHED[agent], agent) for ns in watched]
+    return (HEADER + "\n# Optional: lets the agents undo a bad change to a ConfigMap. Also set AIOPS_CONFIG_HISTORY=true"
+            "\n# on the monitor.\n" + "\n---\n".join(docs) + "\n")
+
+
 def chart():
     """The same rules as a Helm template: the namespaces come from the chart's values."""
     system = "{{ $.Release.Namespace }}"
@@ -130,6 +153,12 @@ def chart():
     text += '{{- range $ns := splitList "," (include "aiops.namespaces" .) }}\n'
     for agent in WATCHED_RULES:
         text += "---\n" + role(f"aiops-v2-{agent}", "{{ $ns }}", WATCHED_RULES[agent], agent, system) + "\n"
+    text += "{{- if ($.Values.configHistory).enabled }}\n"
+    for agent in CONFIG_WATCHED:
+        text += "---\n" + role(f"aiops-v2-{agent}-config", "{{ $ns }}", CONFIG_WATCHED[agent], agent, system) + "\n"
+    text += "{{- end }}\n{{- end }}\n{{- if (.Values.configHistory).enabled }}\n"
+    for agent in CONFIG_SYSTEM:
+        text += "---\n" + role(f"aiops-{agent}-config", system, CONFIG_SYSTEM[agent], agent, system) + "\n"
     return text + "{{- end }}\n"
 
 
@@ -139,6 +168,7 @@ def main():
         return
     here = os.path.dirname(os.path.abspath(__file__))
     for path, text in ((os.path.join(here, "10-rbac.yaml"), plain(WATCHED)),
+                       (os.path.join(here, "15-config-history.yaml"), config_history(WATCHED)),
                        (os.path.join(here, "..", "charts", "aiops-v2", "templates", "rbac.yaml"), chart())):
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)

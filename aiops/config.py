@@ -78,6 +78,9 @@ class Config:
     # Propose going back to the previous version when the failing one is at most this many
     # minutes old, or never came up. 0 = never propose it.
     bad_rollout_window_minutes: int = 60
+    # Keep older versions of the ConfigMaps in use, so that a bad change can be undone. Needs
+    # permission to read and change ConfigMaps in the watched namespaces. Not with all_namespaces.
+    config_history: bool = False
     action_precheck: bool = True  # probe a proposed readiness path on the pod first
     # Evaluate: a second LLM call grades each proposed fix against the cluster
     # evidence; every score must reach judge_min_score.
@@ -165,6 +168,7 @@ class Config:
             max_memory_limit=os.getenv("AIOPS_MAX_MEMORY", "2Gi"),
             rollback_on_failure=_env_bool("AIOPS_ROLLBACK", True),
             bad_rollout_window_minutes=_env_int("AIOPS_BAD_ROLLOUT_WINDOW", 60),
+            config_history=_env_bool("AIOPS_CONFIG_HISTORY", False),
             action_precheck=_env_bool("AIOPS_ACTION_PRECHECK", True),
             judge_enabled=_env_bool("AIOPS_JUDGE", True),
             judge_min_score=_env_float("AIOPS_JUDGE_MIN_SCORE", 0.7),
