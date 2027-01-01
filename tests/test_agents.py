@@ -125,6 +125,7 @@ def test_monitor_dedupes_and_respects_cooldown(config, store):
 def test_two_broken_pods_of_one_deployment_open_one_incident(config, store):
     # Seen on kind: a hung rollout leaves two broken pods, found in the same scan.
     kube = type("K", (), {"get_owner_deployment": lambda s, ns, pod: ("web", deployment()),
+                          "list_replicasets": lambda s, *a: [],
                           "pod_logs": lambda s, *a, **k: "", "pod_events": lambda s, *a: ""})()
     mon = Monitor(config, kube=kube, store=store)
     mon.collector.scan = lambda: [PodIssue("demo", name, "app", Symptom.NOT_READY, "not ready")
@@ -132,6 +133,21 @@ def test_two_broken_pods_of_one_deployment_open_one_incident(config, store):
     mon.step()
     assert len(store.list("incidents")) == 1
 
+
+
+def test_one_incident_per_deployment_while_it_is_being_handled(config, store):
+    # Seen on kind: ErrImagePull and ImagePullBackOff take turns, and a person was asked twice.
+    kube = type("K", (), {"get_owner_deployment": lambda s, ns, pod: ("web", deployment()),
+                          "list_replicasets": lambda s, *a: [],
+                          "pod_logs": lambda s, *a, **k: "", "pod_events": lambda s, *a: ""})()
+    mon = Monitor(config, kube=kube, store=store)
+    for symptom in (Symptom.ERR_IMAGE_PULL, Symptom.IMAGE_PULL_BACKOFF):
+        mon.collector.scan = lambda: [PodIssue("demo", "web-1", "app", symptom, "no such image")]
+        mon.step()
+    inc, = store.list("incidents")
+    store.set_status(inc, crd.UNRESOLVED, "nobody could help")
+    mon.step()
+    assert len(store.list("incidents")) == 2  # the first one is finished, so this may be looked at
 
 def test_a_pod_replaced_during_the_scan_gets_no_incident_of_its_own(config, store):
     # Seen on the home lab: a fix replaced the pod between the scan and the owner lookup.

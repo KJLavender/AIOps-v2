@@ -8,10 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from aiops import casebook, crd, evidence
+from aiops import casebook, crd, evidence, rollout
 from aiops.collector import Collector
 from aiops.config import Config
-from aiops.kube import KubeClient, KubectlError, container_from_deployment
+from aiops.kube import KubeClient, KubectlError, container_from_deployment, deployment_selector
 from aiops.metrics import METRICS
 from aiops.models import PodIssue
 
@@ -50,6 +50,10 @@ class Monitor:
         latest: dict[str, dict] = {}
         for inc in sorted(incidents, key=lambda i: i["metadata"]["creationTimestamp"]):
             latest[inc["spec"]["key"]] = inc
+        # A pod that can't pull its image alternates between two symptoms. One problem, one Incident:
+        # nothing new is opened for a Deployment while something is being done about it.
+        busy = {(i["spec"]["target"]["namespace"], i["spec"]["target"]["deployment"])
+                for i in incidents if crd.phase(i) in crd.ACTIVE_INCIDENT and i["spec"]["target"].get("deployment")}
         open_count = sum(1 for i in incidents if crd.phase(i) in crd.ACTIVE_INCIDENT)
         METRICS.set("aiops_incidents_open", open_count)
         METRICS.set("aiops_lessons", len(self.store.list("lessons")))
@@ -61,10 +65,12 @@ class Monitor:
             workload = deployment_name or issue.pod
             key = issue_key(issue.namespace, workload, issue.symptom.value)
             fp = fingerprint(issue, deployment)
-            if not self._should_open(latest.get(key), fp):
+            if (issue.namespace, deployment_name) in busy or not self._should_open(latest.get(key), fp):
                 continue
             # Remember it now: another broken pod of the same Deployment may come next in this scan.
             latest[key] = self.open_incident(issue, key, deployment_name, deployment, fp)
+            if deployment_name:
+                busy.add((issue.namespace, deployment_name))
         self.prune(incidents)
         self.bookkeeping()
         if casebook.enabled(self.config):
@@ -100,6 +106,8 @@ class Monitor:
             if outcome is None or name in self._in_casebook or name not in by_name:
                 continue
             if outcome["result"] not in casebook.KNOWN:  # never tried, so it proves nothing
+                continue
+            if outcome["action"] == rollout.ACTION:  # version numbers say nothing about another app
                 continue
             doc = casebook.case(by_name[name], result=outcome["result"], source=outcome["source"],
                                 fix=casebook.fix_text(outcome["action"], outcome["params"]),
@@ -150,6 +158,9 @@ class Monitor:
     def open_incident(self, issue: PodIssue, key: str, deployment_name: Optional[str],
                       deployment: Optional[dict], fp: str = "") -> dict:
         found = evidence.collect(self.kube, issue, deployment_name, deployment, self.config)
+        change = self._last_change(issue, deployment_name, deployment)
+        if change:
+            found["lastChange"] = change
         if casebook.enabled(self.config):
             found["pastCases"], found["pastCasesNote"] = casebook.similar(
                 self.config, issue.symptom.value, found)
@@ -171,6 +182,18 @@ class Monitor:
         METRICS.inc("aiops_incidents_created_total", namespace=issue.namespace, symptom=issue.symptom.value)
         log.info("opened %s for %s (%s)", inc["metadata"]["name"], key, spec["message"][:80])
         return inc
+
+    def _last_change(self, issue: PodIssue, name: Optional[str], deployment: Optional[dict]) -> dict:
+        """What the newest version changed, if the failing pod belongs to it (rollout.py)."""
+        if not deployment or issue.symptom not in rollout.SYMPTOMS or not self.config.bad_rollout_window_minutes:
+            return {}
+        try:
+            replicasets = self.kube.list_replicasets(issue.namespace, deployment_selector(deployment))
+        except KubectlError as exc:
+            log.warning("cannot read the versions of %s/%s: %s", issue.namespace, name, exc)
+            return {}
+        return rollout.last_change(deployment, replicasets, issue,
+                                   rollout.bad_versions(self.store.list("remediations"), issue.namespace, name))
 
     def prune(self, incidents: list[dict]) -> None:
         """Finished Incidents older than the retention go (Remediations follow via ownerRefs)."""

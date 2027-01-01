@@ -31,11 +31,12 @@ It uses its own kubeconfig file, so your other clusters are not touched. To remo
 | The image tag doesn't exist | Switches to an image you listed for this case | A rule, right away |
 | Crashes because an environment variable is missing | Sets it to a value you listed | A rule, right away |
 | The health check asks for a page the app doesn't have | Changes the health check's path | The LLM suggests, a person approves |
+| A new version of the app doesn't start, or breaks within an hour | Goes back to the version before it | A rule suggests, a person approves |
 | Running but never ready, for another reason | Restarts it | The LLM suggests, a person approves |
 
 A fix that has worked is remembered. If the same app breaks the same way again, it is applied without asking.
 
-For everything else, such as a crash caused by the app's own code or a cluster without enough room, it reports the likely cause and changes nothing. It only changes Deployments.
+For everything else, such as a crash in a version that had been running fine or a cluster without enough room, it reports the likely cause and changes nothing. It only changes Deployments.
 
 ## Why it is careful
 
@@ -203,6 +204,7 @@ Fixes come from three places, and each gets a different level of trust:
 | Fixed rule | Applied automatically |
 | Lesson (this exact fix already worked on this workload) | Applied automatically |
 | LLM | Passes every check above, then waits in `AwaitingApproval` |
+| Going back a version (`roll_back`), whoever proposed it | Waits in `AwaitingApproval` |
 
 While it waits, diagnose sends an ntfy notification to the `aiops-approvals` topic with the target, the change, the confidence and the judge's scores, and two buttons. Each button sends a POST to the monitor console with a one-time token. Only the token's SHA-256 is stored on the Remediation, so reading the cluster objects is not enough to approve anything. A wrong token gets 403, a second answer gets 409, and a request nobody answers is rejected after an hour (`AIOPS_APPROVAL_TTL`).
 
@@ -219,6 +221,24 @@ A real run on the cluster:
 18:18:52  Applied           Change app readiness probe path /healthz -> /               <- repair
 18:19:24  Validated         Running & Ready & stable                                     <- validate
 ```
+
+### Going back to the previous version
+
+Many failures start with a new version. Kubernetes keeps the older versions of a Deployment, so when a pod fails, the monitor compares the newest version with the one before and saves the differences in the Incident. If the newest version never came up, or is at most an hour old (`AIOPS_BAD_ROLLOUT_WINDOW`), diagnose proposes going back. This uses fixed rules, no LLM. A fixed rule or a Lesson that fits the problem goes first.
+
+The request a person sees lists what would be undone, for example:
+
+```
+Roll back from version 2 to version 1 (2 of its pods still work). This undoes: app: image: shop:1.4 -> shop:1.5
+```
+
+Environment variables are listed by name only, because their values may be secret.
+
+It is not proposed when it can't help: the failing pod is from an older version, the image can't be pulled but the image didn't change, or the older version needs the same missing ConfigMap. If Argo CD or Flux manages the app, the agents only advise reverting the change in Git, because the tool would put the new version straight back. After the approval, repair looks again and does nothing if somebody has rolled out another version or the app works by now. If the older version fails too, the change is undone.
+
+Only the Deployment has versions. Changes to a ConfigMap, a Secret or a database are not undone, so check that the older version still works with them before you approve. An app that was deleted and created again has no older versions to go back to.
+
+This was tested on a kind cluster with nine small apps broken on purpose: a wrong image, a wrong command, a missing environment variable, a wrong probe path, a memory request no node can fit, and four where the right result was not a rollback: a person said no, somebody had already fixed the app, the older version failed too, and a deleted ConfigMap that both versions need.
 
 ### About the confidence and judge scores
 
@@ -384,6 +404,8 @@ All agents read the same set of environment variables.
 | `AIOPS_ACTION_PRECHECK` / `AIOPS_MAX_MEMORY` | `true` / `2Gi` | repair | Pre-check; memory cap |
 | `AIOPS_VALIDATION_TIMEOUT` / `AIOPS_STABILITY` | `300` / `60` | validate | Seconds to wait for the rollout; seconds it must stay stable |
 | `AIOPS_APPROVAL_SOURCES` | `llm` | diagnose | Fix sources that need a person's approval (comma list, empty = none) |
+| `AIOPS_APPROVAL_ACTIONS` | `roll_back` | diagnose | Actions that always need a person's approval, whoever proposed them |
+| `AIOPS_BAD_ROLLOUT_WINDOW` | `60` | monitor, diagnose | Propose going back when the failing version is at most this many minutes old, or never came up; 0 = never |
 | `AIOPS_APPROVAL_TTL` | `3600` | diagnose | Seconds before an unanswered request is rejected |
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | none | diagnose | ntfy topic URL for requests; the console address the phone's buttons call |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | How long Outcomes are kept |
@@ -395,7 +417,7 @@ All agents read the same set of environment variables.
 
 ```bash
 pip install pytest
-pytest -q                                   # 211 tests, no cluster or network needed, about 1 s
+pytest -q                                   # 243 tests, no cluster or network needed, about 1 s
 pip install -r requirements-mcp.txt         # adds 5 tests for the MCP server
 python -m agents.simulate --variants oracle                   # scripted answers, no Ollama needed
 python -m agents.simulate --variants default,evidence-first   # needs Ollama

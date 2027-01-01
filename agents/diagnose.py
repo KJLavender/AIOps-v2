@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
-from aiops import actions, crd, guard
+from aiops import actions, crd, guard, rollout
 from aiops.config import Config
 from aiops.evidence import EvidenceKube
 from aiops.judge import Judge
@@ -83,8 +83,11 @@ class Decider:
         diag = self.rules.diagnose(issue, ctx)
         if diag is None or (not diag.auto_fixable and diag.forward_to_kb):
             lesson = self._lesson(spec, lessons)
+            undo = self._roll_back(spec, issue, diag, history) if lesson is None else None
             if lesson is not None:
                 diag = lesson
+            elif undo is not None:
+                diag = undo
             elif (hand_over and (diag is None or diag.consult_llm) and self.config.llm_auto_fix
                   and actions.allowed_for(issue.symptom, "llm")):  # nothing to approve otherwise
                 trace["handOver"] = True
@@ -132,6 +135,32 @@ class Decider:
                                  confidence=float(ls.get("confidence", 0.9)), auto_fixable=True,
                                  proposed_action=ls.get("action"), action_params=ls.get("params") or {})
         return None
+
+    def _roll_back(self, spec: dict, issue: PodIssue, diag: Optional[Diagnosis],
+                   history: list[dict]) -> Optional[Diagnosis]:
+        """The newest version looks like the cause: propose the one before it. No LLM involved."""
+        change, target = (spec.get("evidence") or {}).get("lastChange") or {}, spec["target"]
+        if issue.symptom not in rollout.SYMPTOMS or not rollout.suspicious(
+                change, self.config.bad_rollout_window_minutes):
+            return None
+        params = {"from": change["from"], "to": change["to"]}
+        if any(crd.phase(r) in (crd.ROLLED_BACK, crd.FAILED, crd.REJECTED)
+               and same_fix(r, target, rollout.ACTION, params) for r in history):
+            return None  # it didn't help, or somebody said no: try something else
+        undoes = "; ".join(change["changes"]) or "see the two ReplicaSets"
+        cause = (f"{diag.root_cause if diag else issue.symptom.value}, in version {change['from']} "
+                 f"({change['minutesAgo']} min old). It changed: {undoes}")
+        if change.get("managedBy"):
+            return Diagnosis(DiagnosisSource.RULE, issue.symptom, cause,
+                             f"Revert the last change in Git ({change['managedBy']} manages this app): {undoes}",
+                             confidence=0.8)
+        ready = change["oldPodsReady"]
+        return Diagnosis(
+            DiagnosisSource.RULE, issue.symptom, cause,
+            f"Roll back from version {change['from']} to version {change['to']}"
+            + (f" ({ready} of its pods still work)" if ready else "") + f". This undoes: {undoes}",
+            confidence=0.9 if ready else 0.7, auto_fixable=True,
+            proposed_action=rollout.ACTION, action_params=params)
 
     def _ask_llm(self, issue: PodIssue, ctx: RuleContext, ekube: EvidenceKube,
                  trace: dict) -> Optional[Diagnosis]:
@@ -248,7 +277,7 @@ class DiagnoseAgent:
             return self.store.set_status(inc, crd.DISCUSSING, "no rule or Lesson fixes this; asking kagent")
         auto = rem_spec["autoApply"]
         token = None
-        if auto and approval.needs_approval(self.config, rem_spec["source"]):
+        if auto and approval.needs_approval(self.config, rem_spec["source"], rem_spec["action"]):
             token, rem_spec["approval"] = approval.new_request(self.config)
         rem_phase = crd.AWAITING_APPROVAL if token else crd.PROPOSED if auto else crd.RECOMMENDED
         rem = self.store.create(

@@ -27,6 +27,7 @@ llm:
 approval:
   # Fixes from these sources wait for a person: rule, kb (an earlier fix), llm. [] = nobody is asked.
   sources: [llm]
+  actions: [roll_back]     # these always wait, whoever proposed them
   ttlSeconds: 3600         # unanswered requests are rejected after this
   ntfyUrl: ""              # push requests to an ntfy topic, e.g. https://ntfy.example.com/aiops
   consoleUrl: ""           # how your phone reaches the console; the push buttons call it
@@ -34,6 +35,9 @@ approval:
 repair:
   autoFix: true
   dryRun: false            # true = only record what would be changed
+  # Propose going back to the previous version when the failing one is at most this many
+  # minutes old, or never came up. 0 = never propose it.
+  badRolloutWindowMinutes: 60
   maxMemory: 2Gi           # no fix raises a memory limit above this
   # The only images and environment values a fix may set.
   imageFallbacks: {}       # e.g. {nginx: "nginx:1.27-alpine"}

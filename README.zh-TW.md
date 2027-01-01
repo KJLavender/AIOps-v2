@@ -31,11 +31,12 @@ bash deploy/quickstart.sh
 | 映像檔的 tag 不存在 | 換成你事先列好的映像檔 | 規則，直接修 |
 | 少了環境變數而當掉 | 設成你事先列好的值 | 規則，直接修 |
 | 健康檢查去問一個應用程式沒有的頁面 | 改健康檢查的路徑 | LLM 建議，人核可 |
+| 新版本起不來，或上線一小時內就壞掉 | 退回前一個版本 | 規則建議，人核可 |
 | 在跑，但因為別的原因一直沒就緒 | 重新啟動 | LLM 建議，人核可 |
 
 有效的修法會記下來。同一個應用程式再發生同樣的問題，就直接照做，不用再問。
 
-其他問題，例如程式自己的 bug 造成當機，或叢集空間不夠，它只回報可能的原因，不會去改。它只會改 Deployment。
+其他問題，例如原本跑得好好的版本突然當機，或叢集空間不夠，它只回報可能的原因，不會去改。它只會改 Deployment。
 
 ## 怎麼避免改壞東西
 
@@ -203,6 +204,7 @@ lesson.aiops.homelab.dev/lesson-44255cd418cf  case6-readiness  NotReady  set_rea
 | 固定規則 | 自動套用 |
 | Lesson（同一個修法已經在這個工作負載上成功過） | 自動套用 |
 | LLM | 通過上面所有關卡後，停在 `AwaitingApproval` 等人決定 |
+| 退回前一版（`roll_back`），不管是誰提的 | 停在 `AwaitingApproval` 等人決定 |
 
 等待期間，diagnose 會推播到 ntfy 的 `aiops-approvals` topic，內容有目標、要改什麼、信心分數、評審分數，以及兩個按鈕。按鈕會帶著一次性的 token 對 monitor console 送出 POST。Remediation 上只存 token 的 SHA-256，所以光是讀得到叢集物件，也沒辦法替人按同意。token 錯了回 403，重複回答回 409，一小時沒人回應就自動拒絕（`AIOPS_APPROVAL_TTL`）。
 
@@ -219,6 +221,24 @@ lesson.aiops.homelab.dev/lesson-44255cd418cf  case6-readiness  NotReady  set_rea
 18:18:52  Applied           Change app readiness probe path /healthz -> /               <- repair
 18:19:24  Validated         Running & Ready & stable                                     <- validate
 ```
+
+### 退回前一個版本
+
+很多故障是新版本帶來的。Kubernetes 會留著 Deployment 的舊版本，所以 pod 出問題時，monitor 會拿最新版和前一版比較，把差別存進 Incident。如果最新版從來沒起來過，或上線不到一小時（`AIOPS_BAD_ROLLOUT_WINDOW`），diagnose 就會建議退回。這是用固定規則判斷，不靠 LLM。如果有固定規則或 Lesson 剛好能修這個問題，會先用它們。
+
+人看到的核可單會列出退回後會撤掉哪些改動，例如：
+
+```
+Roll back from version 2 to version 1 (2 of its pods still work). This undoes: app: image: shop:1.4 -> shop:1.5
+```
+
+環境變數只列名稱，因為值可能是機密。
+
+退回去也沒用的時候不會建議：出問題的 pod 屬於舊版本、映像檔拉不到但這次沒有換映像檔，或舊版本也需要同一個不見的 ConfigMap。如果應用程式由 Argo CD 或 Flux 管理，agent 只會建議到 Git 裡還原，因為這些工具會馬上把新版放回來。核可之後 repair 會再看一次，如果有人又上了別的版本，或應用程式已經恢復，就什麼都不做。如果舊版本也起不來，會把這次修改還原。
+
+有版本紀錄的只有 Deployment。ConfigMap、Secret 或資料庫的改動不會跟著還原，所以核可前請先確認舊版本還能搭配它們運作。刪掉再重建的應用程式沒有舊版本可以退。
+
+這個功能在 kind 叢集上，用九個故意弄壞的小應用程式測過。五個是真的該退回的：映像檔錯誤、指令錯誤、少了環境變數、健康檢查路徑錯誤、memory 要求大到沒有節點放得下。另外四個不該退回：人拒絕了、已經有人修好了、舊版本也起不來，以及兩個版本都需要的 ConfigMap 被刪掉。
 
 ### 關於信心分數和評審分數
 
@@ -384,6 +404,8 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 | `AIOPS_ACTION_PRECHECK` / `AIOPS_MAX_MEMORY` | `true` / `2Gi` | repair | 預先檢查；記憶體上限 |
 | `AIOPS_VALIDATION_TIMEOUT` / `AIOPS_STABILITY` | `300` / `60` | validate | 等 rollout 的秒數；需要穩定多久（秒） |
 | `AIOPS_APPROVAL_SOURCES` | `llm` | diagnose | 哪些來源的修法需要人同意（逗號分隔，空白代表都不用） |
+| `AIOPS_APPROVAL_ACTIONS` | `roll_back` | diagnose | 不管是誰提的，都一定要人核可的動作 |
+| `AIOPS_BAD_ROLLOUT_WINDOW` | `60` | monitor、diagnose | 壞掉的版本上線不超過這麼多分鐘，或從來沒起來過，才建議退回；0 = 不建議 |
 | `AIOPS_APPROVAL_TTL` | `3600` | diagnose | 幾秒沒人回應就自動拒絕 |
 | `AIOPS_APPROVAL_NTFY` / `AIOPS_CONSOLE_URL` | 無 | diagnose | 推播核可請求的 ntfy topic 網址；手機按鈕要連的 console 位址 |
 | `AIOPS_OUTCOME_RETENTION_DAYS` | `365` | monitor | Outcome 保留幾天 |
@@ -395,7 +417,7 @@ kubectl describe remediation -n aiops-system <name>     # 完整歷史與評估
 
 ```bash
 pip install pytest
-pytest -q                                   # 211 個測試，不需要叢集或網路，約 1 秒
+pytest -q                                   # 243 個測試，不需要叢集或網路，約 1 秒
 pip install -r requirements-mcp.txt         # 多 5 個 MCP server 的測試
 python -m agents.simulate --variants oracle                   # 用寫好的標準答案，不需要 Ollama
 python -m agents.simulate --variants default,evidence-first   # 需要 Ollama

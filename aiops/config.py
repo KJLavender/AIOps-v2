@@ -75,6 +75,9 @@ class Config:
     llm_auto_fix_min_confidence: float = 0.7
     max_memory_limit: str = "2Gi"  # cap for LLM-proposed memory raises
     rollback_on_failure: bool = True  # `rollout undo` when validation fails
+    # Propose going back to the previous version when the failing one is at most this many
+    # minutes old, or never came up. 0 = never propose it.
+    bad_rollout_window_minutes: int = 60
     action_precheck: bool = True  # probe a proposed readiness path on the pod first
     # Evaluate: a second LLM call grades each proposed fix against the cluster
     # evidence; every score must reach judge_min_score.
@@ -103,6 +106,8 @@ class Config:
     # Tiered automation: fixes from these sources wait for a human "approve"
     # (an ntfy button) before repair applies them. Rules and Lessons stay automatic.
     approval_sources: list[str] = field(default_factory=lambda: ["llm"])
+    # These actions always wait for a person, whoever proposed them.
+    approval_actions: list[str] = field(default_factory=lambda: ["roll_back"])
     approval_ttl_seconds: int = 3600  # unanswered approvals are rejected after this
     approval_ntfy_url: str = ""  # e.g. http://ntfy.travel.svc.cluster.local/aiops-approvals
     console_url: str = ""  # how the phone reaches the monitor console (approve buttons)
@@ -159,6 +164,7 @@ class Config:
             llm_auto_fix_min_confidence=_env_float("AIOPS_LLM_AUTO_FIX_MIN_CONFIDENCE", 0.7),
             max_memory_limit=os.getenv("AIOPS_MAX_MEMORY", "2Gi"),
             rollback_on_failure=_env_bool("AIOPS_ROLLBACK", True),
+            bad_rollout_window_minutes=_env_int("AIOPS_BAD_ROLLOUT_WINDOW", 60),
             action_precheck=_env_bool("AIOPS_ACTION_PRECHECK", True),
             judge_enabled=_env_bool("AIOPS_JUDGE", True),
             judge_min_score=_env_float("AIOPS_JUDGE_MIN_SCORE", 0.7),
@@ -179,6 +185,7 @@ class Config:
             validate_workers=_env_int("AIOPS_VALIDATE_WORKERS", 4),
             agent_port=_env_int("AIOPS_PORT", 8080),
             approval_sources=[x.strip() for x in os.getenv("AIOPS_APPROVAL_SOURCES", "llm").split(",") if x.strip()],
+            approval_actions=[x.strip() for x in os.getenv("AIOPS_APPROVAL_ACTIONS", "roll_back").split(",") if x.strip()],
             approval_ttl_seconds=_env_int("AIOPS_APPROVAL_TTL", 3600),
             approval_ntfy_url=os.getenv("AIOPS_APPROVAL_NTFY", ""),
             console_url=os.getenv("AIOPS_CONSOLE_URL", "").rstrip("/"),

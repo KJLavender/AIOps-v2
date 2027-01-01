@@ -58,6 +58,10 @@ class KubeClient:
             args += ["-l", selector]
         return self.run_json(args).get("items", [])
 
+    def list_replicasets(self, namespace: str, selector: Optional[str] = None) -> list[dict[str, Any]]:
+        return self.run_json(["get", "replicasets", "-n", namespace, "-o", "json",
+                              *(["-l", selector] if selector else [])]).get("items", [])
+
     def get(self, kind: str, name: str, namespace: str) -> dict[str, Any]:
         return self.run_json(["get", kind, name, "-n", namespace, "-o", "json"])
 
@@ -142,8 +146,10 @@ class KubeClient:
             args += ["--dry-run=server"]
         return self.run(args)
 
-    def rollout_undo(self, namespace: str, deployment: str) -> tuple[int, str, str]:
-        return self.run(["rollout", "undo", f"deployment/{deployment}", "-n", namespace])
+    def rollout_undo(self, namespace: str, deployment: str, revision: str = "") -> tuple[int, str, str]:
+        """Back to the given version, or to the one before the current."""
+        return self.run(["rollout", "undo", f"deployment/{deployment}", "-n", namespace,
+                         *([f"--to-revision={revision}"] if revision else [])])
 
     def rollout_status(
         self, namespace: str, deployment: str, timeout_seconds: int

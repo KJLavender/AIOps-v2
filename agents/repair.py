@@ -8,16 +8,17 @@ It never applies a patch someone else wrote. For each proposal it re-reads the
 live Deployment, rebuilds the change from (action, params) through the
 catalog - re-checking limits and operator allowlists - pre-checks a new probe
 path on the running pod, and only then patches. Failed validations come back
-here for `kubectl rollout undo`.
+here for `kubectl rollout undo`. An approved `roll_back` goes the same way, to the
+version named in the proposal.
 """
 from __future__ import annotations
 
 import logging
 import urllib.error
 import urllib.request
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
-from aiops import actions, crd
+from aiops import actions, crd, rollout
 from aiops.config import Config
 from aiops.kube import KubeClient, KubectlError, container_from_deployment, deployment_selector
 from aiops.metrics import METRICS
@@ -87,8 +88,15 @@ class Repairer:
                 self.rollback(rem)
 
     # --- apply ---------------------------------------------------------------
-    def plan(self, spec: dict, deployment: dict) -> actions.ActionPlan:
+    def plan(self, spec: dict, deployment: dict, bad: Iterable[int] = ()) -> actions.ActionPlan:
         """Rebuild the patch from the proposal against the live Deployment (raises UnsafeAction)."""
+        if spec["action"] == rollout.ACTION:
+            namespace, selector = spec["target"]["namespace"], deployment_selector(deployment)
+            plan = rollout.plan(deployment, self.kube.list_replicasets(namespace, selector),
+                                spec.get("params") or {}, bad)
+            if rollout.recovered(self.kube.list_pods(namespace=namespace, selector=selector)):
+                raise actions.UnsafeAction("the app works again")
+            return plan
         source = "llm" if spec.get("source") == "llm" else "rule"
         return actions.build_plan(spec["action"], spec.get("params") or {}, Symptom.from_reason(spec["symptom"]),
                                   deployment, spec["target"].get("container") or None, self.config, source)
@@ -108,7 +116,9 @@ class Repairer:
         if reason is None:
             try:
                 deployment = self.kube.get("deployment", target["deployment"], target["namespace"])
-                plan = self.plan(spec, deployment)
+                plan = self.plan(spec, deployment, rollout.bad_versions(
+                    [r for r in all_remediations if r["metadata"]["name"] != rem["metadata"]["name"]],
+                    target["namespace"], target["deployment"]))
                 reason = self.precheck(spec, plan, deployment)
             except actions.UnsafeAction as exc:
                 reason = str(exc)
@@ -120,9 +130,12 @@ class Repairer:
             self._reject(rem, reason)
             return
         revision = deployment["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", "")
-        rc, out, err = self.kube.patch("deployment", target["deployment"], target["namespace"], plan.patch)
+        if plan.undo_to:
+            rc, out, err = self.kube.rollout_undo(target["namespace"], target["deployment"], plan.undo_to)
+        else:
+            rc, out, err = self.kube.patch("deployment", target["deployment"], target["namespace"], plan.patch)
         if rc != 0:
-            self._reject(rem, f"patch failed: {(err or out).strip()}")
+            self._reject(rem, f"change failed: {(err or out).strip()}")
             return
         self.store.set_status(rem, crd.APPLIED, plan.summary, revisionBefore=revision, appliedPatch=plan.patch)
         self._incident(rem, crd.REMEDIATING, f"applied: {plan.summary}")

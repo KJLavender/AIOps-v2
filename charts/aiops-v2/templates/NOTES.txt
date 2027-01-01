@@ -13,7 +13,7 @@ See what they find and fix:
 Open the console at http://localhost:8080:
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/aiops-monitor 8080
-{{- if and .Values.llm.enabled .Values.approval.sources }}
+{{- if or .Values.approval.sources .Values.approval.actions }}
 
 Answer a fix that waits for approval (AwaitingApproval):
 

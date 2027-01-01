@@ -52,6 +52,7 @@ class ActionPlan:
     action: str
     patch: dict[str, Any]
     summary: str
+    undo_to: str = ""  # roll_back only (rollout.py): the version to return to, instead of a patch
 
 
 def allowed_for(symptom: Symptom, source: str = "llm") -> tuple[str, ...]:

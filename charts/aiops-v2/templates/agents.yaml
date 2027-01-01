@@ -4,7 +4,8 @@
       "AIOPS_SYSTEM_NAMESPACE" .Release.Namespace
       "AIOPS_ALL_NAMESPACES" "false"
       "AIOPS_NAMESPACES" (include "aiops.namespaces" .)
-      "AIOPS_POLL_INTERVAL" $v.monitor.pollIntervalSeconds }}
+      "AIOPS_POLL_INTERVAL" $v.monitor.pollIntervalSeconds
+      "AIOPS_BAD_ROLLOUT_WINDOW" $v.repair.badRolloutWindowMinutes }}
 {{- $approved := dict
       "AIOPS_IMAGE_FALLBACKS" (include "aiops.pairs" $v.repair.imageFallbacks)
       "AIOPS_ENV_DEFAULTS" (include "aiops.pairs" $v.repair.envDefaults)
@@ -23,6 +24,7 @@
         "AIOPS_LLM_MIN_CONFIDENCE" $v.llm.minConfidence
         "AIOPS_WEB_SEARCH" $v.llm.webSearch
         "AIOPS_APPROVAL_SOURCES" (join "," $v.approval.sources)
+        "AIOPS_APPROVAL_ACTIONS" (join "," $v.approval.actions)
         "AIOPS_APPROVAL_TTL" $v.approval.ttlSeconds
         "AIOPS_APPROVAL_NTFY" $v.approval.ntfyUrl
         "AIOPS_CONSOLE_URL" $v.approval.consoleUrl) $approved)

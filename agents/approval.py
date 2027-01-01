@@ -1,8 +1,9 @@
 """Human approval for fixes the LLM proposed (tiered automation).
 
 Rules and verified Lessons are applied automatically. A fix from a source in
-AIOPS_APPROVAL_SOURCES (default: llm) passes every check as before, then waits
-in phase AwaitingApproval. diagnose sends an ntfy notification with
+AIOPS_APPROVAL_SOURCES (default: llm), or an action in AIOPS_APPROVAL_ACTIONS
+(default: roll_back), passes every check as before, then waits in phase
+AwaitingApproval. diagnose sends an ntfy notification with
 "approve" / "reject" buttons; each button POSTs to the monitor console with a
 one-time token. Only the token's SHA-256 is stored on the Remediation.
 
@@ -32,8 +33,8 @@ from aiops.metrics import METRICS
 log = logging.getLogger("agents.approval")
 
 
-def needs_approval(config: Config, source: str) -> bool:
-    return source in config.approval_sources
+def needs_approval(config: Config, source: str, action: Optional[str] = None) -> bool:
+    return source in config.approval_sources or action in config.approval_actions
 
 
 def new_request(config: Config) -> tuple[str, dict]:
